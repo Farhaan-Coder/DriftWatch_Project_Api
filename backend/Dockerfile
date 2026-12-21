@@ -31,7 +31,16 @@ FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-RUN addgroup --system --gid 1001 driftwatch && \
+RUN apk upgrade --no-cache && \
+    rm -rf /usr/local/lib/node_modules/npm \
+           /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm \
+           /usr/local/bin/npx \
+           /usr/local/bin/corepack \
+           /usr/local/bin/yarn \
+           /usr/local/bin/yarnpkg \
+           /opt/yarn* && \
+    addgroup --system --gid 1001 driftwatch && \
     adduser --system --uid 1001 driftwatch
 
 COPY --from=prod-deps --chown=driftwatch:driftwatch /app/node_modules ./node_modules
