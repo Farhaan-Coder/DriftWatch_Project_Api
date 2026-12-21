@@ -106,11 +106,16 @@ export interface ActiveSession {
   location: string;
   lastActive: string;
   current: boolean;
+  createdAt?: string;
+  expiresAt?: string;
 }
 
 export interface SessionUser {
+  id?: string;
   name: string;
   email: string;
+  githubConnected?: boolean;
+  createdAt?: string;
   provider?: string;
 }
 

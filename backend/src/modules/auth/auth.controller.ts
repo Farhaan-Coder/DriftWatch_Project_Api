@@ -1,0 +1,127 @@
+import type { CookieOptions, NextFunction, Request, Response } from "express";
+import type { Env } from "../../config/env";
+import { REFRESH_TOKEN_TTL_SECONDS } from "../../utils/jwt";
+import { sendSuccess } from "../../utils/response";
+import type { LoginInput, RegisterInput } from "./auth.schema";
+import type { createAuthService } from "./auth.service";
+
+export const REFRESH_COOKIE_NAME = "refreshToken";
+export const OAUTH_STATE_COOKIE_NAME = "oauth_state";
+
+export const REFRESH_COOKIE_CLEAR_OPTIONS: CookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "strict",
+  path: "/api/v1/auth",
+};
+
+export const REFRESH_COOKIE_OPTIONS: CookieOptions = {
+  ...REFRESH_COOKIE_CLEAR_OPTIONS,
+  maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000,
+};
+
+export const OAUTH_STATE_COOKIE_CLEAR_OPTIONS: CookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax",
+  path: "/api/v1/auth/github",
+};
+
+export const OAUTH_STATE_COOKIE_OPTIONS: CookieOptions = {
+  ...OAUTH_STATE_COOKIE_CLEAR_OPTIONS,
+  maxAge: 10 * 60 * 1000,
+};
+
+type AuthService = ReturnType<typeof createAuthService>;
+
+export function createAuthController(authService: AuthService, env: Env) {
+  return {
+    register: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const result = await authService.register(
+          req.body as RegisterInput,
+          req.get("user-agent"),
+        );
+        res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, REFRESH_COOKIE_OPTIONS);
+        sendSuccess(
+          res,
+          { accessToken: result.accessToken, user: result.user },
+          201,
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    login: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const result = await authService.login(
+          req.body as LoginInput,
+          req.get("user-agent"),
+        );
+        res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, REFRESH_COOKIE_OPTIONS);
+        sendSuccess(res, { accessToken: result.accessToken, user: result.user });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    refresh: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const rawCookie = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+        const result = await authService.refresh(rawCookie, req.get("user-agent"));
+        res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, REFRESH_COOKIE_OPTIONS);
+        sendSuccess(res, { accessToken: result.accessToken, user: result.user });
+      } catch (err) {
+        res.clearCookie(REFRESH_COOKIE_NAME, REFRESH_COOKIE_CLEAR_OPTIONS);
+        next(err);
+      }
+    },
+
+    logout: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const rawCookie = req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined;
+        await authService.logout(rawCookie);
+        res.clearCookie(REFRESH_COOKIE_NAME, REFRESH_COOKIE_CLEAR_OPTIONS);
+        sendSuccess(res, { loggedOut: true });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    providers: (_req: Request, res: Response): void => {
+      sendSuccess(res, authService.getProviders());
+    },
+
+    githubStart: (_req: Request, res: Response, next: NextFunction): void => {
+      try {
+        const { url, state } = authService.buildGitHubAuthorizeUrl();
+        res.cookie(OAUTH_STATE_COOKIE_NAME, state, OAUTH_STATE_COOKIE_OPTIONS);
+        res.redirect(302, url);
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    githubCallback: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const expectedState = req.cookies?.[OAUTH_STATE_COOKIE_NAME] as string | undefined;
+        res.clearCookie(OAUTH_STATE_COOKIE_NAME, OAUTH_STATE_COOKIE_CLEAR_OPTIONS);
+
+        const query = (res.locals.validated as { query: { code: string; state: string } }).query;
+        const result = await authService.completeGitHubOAuth(
+          query.code,
+          query.state,
+          expectedState,
+          req.get("user-agent"),
+        );
+
+        // Set SameSite=Strict refresh cookie on the 302 redirect back to same-origin CLIENT_URL.
+        res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, REFRESH_COOKIE_OPTIONS);
+        res.redirect(302, `${env.CLIENT_URL}/dashboard`);
+      } catch (err) {
+        next(err);
+      }
+    },
+  };
+}

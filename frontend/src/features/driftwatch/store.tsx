@@ -11,6 +11,8 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@/auth/AuthProvider";
+import { apiFetch, ApiError } from "@/lib/api";
 import type {
   ActiveSession,
   AlertChannel,
@@ -24,7 +26,6 @@ import type {
   ToastNotice,
 } from "./types";
 
-const SESSION_KEY = "driftwatch_session";
 const THEME_KEY = "driftwatch_theme";
 
 function makeSeries(baseAvg: number, baseP95: number, seed: number) {
@@ -643,26 +644,39 @@ const INITIAL_CHANNELS: AlertChannel[] = [
   },
 ];
 
-const INITIAL_SESSIONS: ActiveSession[] = [
-  {
-    id: "sess-1",
-    device: "Chrome on macOS",
-    location: "New York, US",
-    lastActive: "Active now",
-    current: true,
-  },
-  {
-    id: "sess-2",
-    device: "Firefox on Windows",
-    location: "Berlin, DE",
-    lastActive: "Last seen 2h ago",
-    current: false,
-  },
-];
+interface BackendSessionItem {
+  id: string;
+  userAgent: string;
+  createdAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+function formatSessionItem(item: BackendSessionItem): ActiveSession {
+  const created = new Date(item.createdAt);
+  const formattedTime = Number.isNaN(created.getTime())
+    ? item.createdAt
+    : created.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+  return {
+    id: item.id,
+    device: item.userAgent || "Browser session",
+    location: item.current ? "Active session" : "Signed-in session",
+    lastActive: item.current ? `Started ${formattedTime}` : `Created ${formattedTime}`,
+    current: item.current,
+    createdAt: item.createdAt,
+    expiresAt: item.expiresAt,
+  };
+}
 
 interface DriftWatchContextValue {
   user: SessionUser | null;
   sessionReady: boolean;
+  sessionsLoading: boolean;
   theme: ThemeMode;
   setTheme: (next: ThemeMode) => void;
   monitors: Monitor[];
@@ -683,49 +697,101 @@ interface DriftWatchContextValue {
   addChannel: (label: string, target: string, kind: AlertChannel["kind"]) => void;
   verifyChannel: (id: string) => void;
   removeChannel: (id: string) => void;
-  revokeSession: (id: string) => void;
-  exportWorkspaceJson: () => void;
-  signOut: () => void;
-  deleteAccount: () => void;
+  revokeSession: (id: string) => Promise<void>;
+  revokeOtherSessions: () => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  exportWorkspaceJson: () => Promise<void>;
+  signOut: () => Promise<void>;
+  deleteAccount: (confirmText: string) => Promise<void>;
 }
 
 const DriftWatchContext = createContext<DriftWatchContextValue | null>(null);
 
 export function DriftWatchProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [sessionReady, setSessionReady] = useState(false);
+  const auth = useAuth();
   const [theme, setThemeState] = useState<ThemeMode>("light");
   const [monitors, setMonitors] = useState<Monitor[]>(INITIAL_MONITORS);
   const [incidents, setIncidents] = useState<Incident[]>(INITIAL_INCIDENTS);
   const [channels, setChannels] = useState<AlertChannel[]>(INITIAL_CHANNELS);
-  const [sessions, setSessions] = useState<ActiveSession[]>(INITIAL_SESSIONS);
+  const [sessions, setSessions] = useState<ActiveSession[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const toastSeq = useRef(0);
+
+  const user = useMemo<SessionUser | null>(() => {
+    if (!auth.user) return null;
+    return {
+      id: auth.user.id,
+      name: auth.user.name,
+      email: auth.user.email,
+      githubConnected: auth.user.githubConnected,
+      createdAt: auth.user.createdAt,
+      provider: auth.user.githubConnected ? "github" : "password",
+    };
+  }, [auth.user]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       try {
-        const raw = window.sessionStorage.getItem(SESSION_KEY);
-        if (raw) {
-          setUser(JSON.parse(raw) as SessionUser);
-        } else {
-          // Graceful workspace fallback so direct dashboard inspection works seamlessly
-          // while preserving explicit user sign-out redirects.
-          setUser({ name: "Maya Chen", email: "maya@northstar.dev", provider: "email" });
-        }
         const savedTheme = window.localStorage.getItem(THEME_KEY);
         if (savedTheme === "dark" || savedTheme === "light") {
           setThemeState(savedTheme);
         }
       } catch {
-        setUser({ name: "Maya Chen", email: "maya@northstar.dev", provider: "email" });
-      } finally {
-        setSessionReady(true);
+        // ignore storage errors
       }
     });
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  const refreshSessions = useCallback(async () => {
+    if (!auth.isAuthenticated) {
+      setSessions([]);
+      return;
+    }
+    setSessionsLoading(true);
+    try {
+      const list = await apiFetch<BackendSessionItem[]>("/api/v1/users/me/sessions");
+      setSessions(list.map(formatSessionItem));
+    } catch {
+      setSessions([]);
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, [auth.isAuthenticated]);
+
+  useEffect(() => {
+    let active = true;
+    if (!auth.isAuthenticated) {
+      const raf = requestAnimationFrame(() => {
+        if (active) setSessions([]);
+      });
+      return () => {
+        active = false;
+        cancelAnimationFrame(raf);
+      };
+    }
+
+    const raf = requestAnimationFrame(() => {
+      if (active) setSessionsLoading(true);
+    });
+    apiFetch<BackendSessionItem[]>("/api/v1/users/me/sessions")
+      .then((list) => {
+        if (active) setSessions(list.map(formatSessionItem));
+      })
+      .catch(() => {
+        if (active) setSessions([]);
+      })
+      .finally(() => {
+        if (active) setSessionsLoading(false);
+      });
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [auth.isAuthenticated]);
 
   const toast = useCallback((text: string, tone: ToastNotice["tone"] = "neutral") => {
     const id = ++toastSeq.current;
@@ -1079,58 +1145,93 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
   );
 
   const revokeSession = useCallback(
-    (id: string) => {
-      setSessions((prev) => prev.filter((s) => s.id !== id || s.current));
-      toast("Session revoked");
+    async (id: string) => {
+      try {
+        await apiFetch<{ id: string; revoked: boolean }>(`/api/v1/users/me/sessions/${id}`, {
+          method: "DELETE",
+        });
+        const target = sessions.find((s) => s.id === id);
+        if (target?.current) {
+          auth.clearSession();
+          router.push("/login");
+          return;
+        }
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+        toast("Session revoked", "success");
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : "Failed to revoke session", "warn");
+      }
     },
-    [toast]
+    [auth, router, sessions, toast]
   );
 
-  const exportWorkspaceJson = useCallback(() => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      workspace: "Northstar · Production",
-      user,
-      monitors,
-      incidents,
-      channels,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "driftwatch-export-2026.json";
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast("Workspace export downloaded", "success");
-  }, [channels, incidents, monitors, toast, user]);
-
-  const signOut = useCallback(() => {
+  const revokeOtherSessions = useCallback(async () => {
     try {
-      window.sessionStorage.removeItem(SESSION_KEY);
-    } catch {
-      // ignore
+      const result = await apiFetch<{ revokedCount: number }>(
+        "/api/v1/users/me/sessions?keepCurrent=true",
+        { method: "DELETE" },
+      );
+      setSessions((prev) => prev.filter((s) => s.current));
+      toast(
+        result.revokedCount > 0
+          ? `Revoked ${result.revokedCount} other session${result.revokedCount === 1 ? "" : "s"}`
+          : "No other active sessions to revoke",
+        "success",
+      );
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Failed to revoke sessions", "warn");
     }
+  }, [toast]);
+
+  const exportWorkspaceJson = useCallback(async () => {
+    try {
+      const payload = await apiFetch<Record<string, unknown>>("/api/v1/users/me/export");
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `driftwatch-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("Account data export downloaded", "success");
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Failed to export account data", "warn");
+    }
+  }, [toast]);
+
+  const signOut = useCallback(async () => {
+    await auth.logout();
     router.push("/login");
-  }, [router]);
+  }, [auth, router]);
 
-  const deleteAccount = useCallback(() => {
-    try {
-      window.sessionStorage.removeItem(SESSION_KEY);
-      window.localStorage.removeItem(THEME_KEY);
-    } catch {
-      // ignore
-    }
-    toast("Account deleted — redirecting to home");
-    window.setTimeout(() => {
-      router.push("/");
-    }, 600);
-  }, [router, toast]);
+  const deleteAccount = useCallback(
+    async (confirmText: string) => {
+      try {
+        await apiFetch<{ deleted: boolean }>("/api/v1/users/me", {
+          method: "DELETE",
+          body: JSON.stringify({ confirmText }),
+        });
+        try {
+          window.localStorage.removeItem(THEME_KEY);
+        } catch {
+          // ignore
+        }
+        auth.clearSession();
+        toast("Account deleted — redirecting to home");
+        router.push("/");
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : "Failed to delete account", "warn");
+        throw err;
+      }
+    },
+    [auth, router, toast]
+  );
 
   const value = useMemo<DriftWatchContextValue>(
     () => ({
       user,
-      sessionReady,
+      sessionReady: !auth.isLoading,
+      sessionsLoading,
       theme,
       setTheme,
       monitors,
@@ -1152,6 +1253,8 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       verifyChannel,
       removeChannel,
       revokeSession,
+      revokeOtherSessions,
+      refreshSessions,
       exportWorkspaceJson,
       signOut,
       deleteAccount,
@@ -1160,6 +1263,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       acceptSchemaChanges,
       acknowledgeIncident,
       addChannel,
+      auth.isLoading,
       captureBaseline,
       channels,
       createMonitor,
@@ -1168,12 +1272,14 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       exportWorkspaceJson,
       incidents,
       monitors,
+      refreshSessions,
       removeChannel,
       resolveIncident,
+      revokeOtherSessions,
       revokeSession,
       runTestCheck,
-      sessionReady,
       sessions,
+      sessionsLoading,
       setTheme,
       signOut,
       theme,

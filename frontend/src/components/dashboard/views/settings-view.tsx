@@ -16,12 +16,15 @@ import { Land, RiseTitle, Segmented } from "../corbel-primitives";
 
 export function SettingsView() {
   const {
+    user,
     channels,
     sessions,
+    sessionsLoading,
     addChannel,
     verifyChannel,
     removeChannel,
     revokeSession,
+    revokeOtherSessions,
     exportWorkspaceJson,
     deleteAccount,
   } = useDriftWatch();
@@ -33,6 +36,9 @@ export function SettingsView() {
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmText, setConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  const otherSessionCount = sessions.filter((s) => !s.current).length;
 
   const handleAddChannel = (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,41 +188,66 @@ export function SettingsView() {
         </Land>
 
         <Land i={1} label="Active sessions" className="dw-pane space-y-4 p-6 xl:col-span-6">
-          <div>
-            <h2 className="text-[16px] font-semibold">Active sessions</h2>
-            <p className="dw-muted mt-0.5 text-[12.5px]">Review where your account is signed in.</p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[16px] font-semibold">Active sessions</h2>
+              <p className="dw-muted mt-0.5 text-[12.5px]">
+                {user
+                  ? `Signed in as ${user.name} (${user.email}).`
+                  : "Review where your account is signed in."}
+              </p>
+            </div>
+            {otherSessionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void revokeOtherSessions()}
+                className="dw-btn dw-btn-ghost dw-btn-sm"
+              >
+                Revoke others
+              </button>
+            )}
           </div>
 
           <div className="space-y-3">
-            {sessions.map((sess) => (
-              <div
-                key={sess.id}
-                className="dw-well flex items-center justify-between gap-3 rounded-[14px] px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--cb-line)]"
-              >
-                <div className="flex items-start gap-3">
-                  <MonitorIcon size={16} className="mt-1 dw-muted" />
-                  <div>
-                    <p className="text-[13.5px] font-semibold">{sess.device}</p>
-                    <p className="dw-faint text-[12px]">
-                      {sess.location} · {sess.lastActive}
-                    </p>
-                  </div>
-                </div>
-                {sess.current ? (
-                  <span className="rounded-md bg-[var(--cb-pill)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--cb-on-pill)]">
-                    Current
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => revokeSession(sess.id)}
-                    className="dw-btn dw-btn-sm rounded-lg"
-                  >
-                    Revoke
-                  </button>
-                )}
+            {sessionsLoading && sessions.length === 0 ? (
+              <div className="dw-well rounded-[14px] px-4 py-3.5 text-[13px] dw-muted shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                Loading active sessions...
               </div>
-            ))}
+            ) : sessions.length === 0 ? (
+              <div className="dw-well rounded-[14px] px-4 py-3.5 text-[13px] dw-muted shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                No active sessions found.
+              </div>
+            ) : (
+              sessions.map((sess) => (
+                <div
+                  key={sess.id}
+                  className="dw-well flex items-center justify-between gap-3 rounded-[14px] px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--cb-line)]"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <MonitorIcon size={16} className="mt-1 shrink-0 dw-muted" />
+                    <div className="min-w-0">
+                      <p className="truncate text-[13.5px] font-semibold">{sess.device}</p>
+                      <p className="dw-faint text-[12px]">
+                        {sess.location} · {sess.lastActive}
+                      </p>
+                    </div>
+                  </div>
+                  {sess.current ? (
+                    <span className="shrink-0 rounded-md bg-[var(--cb-pill)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--cb-on-pill)]">
+                      Current
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void revokeSession(sess.id)}
+                      className="dw-btn dw-btn-sm shrink-0 rounded-lg"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </Land>
       </div>
@@ -227,13 +258,13 @@ export function SettingsView() {
           <div>
             <h2 className="text-[16px] font-semibold">Export data</h2>
             <p className="dw-muted mt-1 text-[13px]">
-              Download your monitors, check history, and incidents as a JSON archive.
+              Download your account profile, monitors, check history, and incidents as a JSON archive.
             </p>
           </div>
           <div>
             <button
               type="button"
-              onClick={exportWorkspaceJson}
+              onClick={() => void exportWorkspaceJson()}
               className="dw-btn dw-btn-sm rounded-xl px-4"
             >
               <Download size={14} /> Request export
@@ -245,7 +276,9 @@ export function SettingsView() {
           <div>
             <h2 className="text-[16px] font-semibold">Delete account</h2>
             <p className="dw-muted mt-1 text-[13px]">
-              Permanently delete your account and its monitoring data.
+              {user
+                ? `Permanently delete ${user.email} and all monitoring data.`
+                : "Permanently delete your account and its monitoring data."}
             </p>
           </div>
           <div>
@@ -295,12 +328,19 @@ export function SettingsView() {
               </button>
               <button
                 type="button"
-                disabled={confirmText !== "DELETE"}
-                onClick={deleteAccount}
+                disabled={confirmText !== "DELETE" || deleting}
+                onClick={async () => {
+                  setDeleting(true);
+                  try {
+                    await deleteAccount(confirmText);
+                  } catch {
+                    setDeleting(false);
+                  }
+                }}
                 className="inline-flex h-9 items-center justify-center rounded-full px-4 text-[12.5px] font-semibold text-white disabled:opacity-40"
                 style={{ background: "var(--cb-down)" }}
               >
-                Confirm delete
+                {deleting ? "Deleting..." : "Confirm delete"}
               </button>
             </div>
           </div>

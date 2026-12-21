@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@/auth/AuthProvider";
+import { apiFetch, ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,12 +11,18 @@ import { Label } from "@/components/ui/label";
 
 type AuthMode = "login" | "signup";
 
+interface LoginFormProps extends React.ComponentProps<"form"> {
+  defaultMode?: AuthMode;
+}
+
 export function LoginForm({
   className,
+  defaultMode = "login",
   ...props
-}: React.ComponentProps<"form">) {
+}: LoginFormProps) {
   const router = useRouter();
-  const [mode, setMode] = useState<AuthMode>("login");
+  const { isAuthenticated, isLoading: authLoading, login, register } = useAuth();
+  const [mode, setMode] = useState<AuthMode>(defaultMode);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -23,12 +31,11 @@ export function LoginForm({
 
   const isSignup = mode === "signup";
 
-  const completeLocalSession = (user: { name: string; email: string; provider: string }) => {
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("driftwatch_session", JSON.stringify(user));
+  useEffect(() => {
+    if (!authLoading && isAuthenticated) {
+      router.replace("/dashboard");
     }
-    router.push("/dashboard");
-  };
+  }, [authLoading, isAuthenticated, router]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -54,49 +61,18 @@ export function LoginForm({
 
     setLoading(true);
     try {
-      const endpoint = isSignup ? "/api/v1/auth/register" : "/api/v1/auth/login";
-      const payload = isSignup
-        ? { name: trimmedName, email: trimmedEmail, password }
-        : { email: trimmedEmail, password };
-
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        const json = (await res.json()) as {
-          data?: { user?: { name?: string; email?: string } };
-        };
-        completeLocalSession({
-          name: json.data?.user?.name || trimmedName || trimmedEmail.split("@")[0],
-          email: json.data?.user?.email || trimmedEmail,
-          provider: "password",
-        });
-        return;
+      if (isSignup) {
+        await register(trimmedName, trimmedEmail, password);
+      } else {
+        await login(trimmedEmail, password);
       }
-
-      if (res.status === 404 || res.status >= 500) {
-        // Backend auth API not yet connected (pre-Phase 2); proceed with local UI session.
-        completeLocalSession({
-          name: trimmedName || trimmedEmail.split("@")[0],
-          email: trimmedEmail,
-          provider: "password",
-        });
-        return;
+      router.push("/dashboard");
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Authentication failed. Please try again.");
       }
-
-      const body = (await res.json().catch(() => null)) as {
-        error?: { message?: string };
-      } | null;
-      setError(body?.error?.message || "Invalid email or password.");
-    } catch {
-      completeLocalSession({
-        name: trimmedName || trimmedEmail.split("@")[0],
-        email: trimmedEmail,
-        provider: "password",
-      });
     } finally {
       setLoading(false);
     }
@@ -106,22 +82,25 @@ export function LoginForm({
     setError(null);
     setLoading(true);
     try {
-      const res = await fetch("/api/v1/auth/github", { method: "HEAD" });
-      if (res.ok || res.status === 302) {
+      const providers = await apiFetch<{ github: boolean }>("/api/v1/auth/providers", {
+        skipAuthRefresh: true,
+      });
+      if (providers.github) {
         // Full navigation is required for server-side OAuth redirect flow.
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination
         window.location.assign("/api/v1/auth/github");
         return;
       }
-    } catch {
-      // Backend OAuth not yet connected; fall through to local preview session.
+      setError("GitHub sign-in is not configured on this server.");
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError("Unable to start GitHub sign-in. Please try again.");
+      }
+    } finally {
+      setLoading(false);
     }
-    completeLocalSession({
-      name: "GitHub Developer",
-      email: "developer@github.local",
-      provider: "github",
-    });
-    setLoading(false);
   };
 
   return (

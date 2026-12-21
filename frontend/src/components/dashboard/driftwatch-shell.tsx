@@ -252,7 +252,8 @@ export function DriftWatchShell({ children }: { children: ReactNode }) {
     });
   }, [theme, setTheme]);
 
-  const ownerName = user?.name || "Maya Chen";
+  const ownerName = user?.name || "Account";
+  const ownerSub = user?.email || "Owner";
   const initials = initialsOf(ownerName);
 
   const renderSidebar = () => (
@@ -347,12 +348,12 @@ export function DriftWatchShell({ children }: { children: ReactNode }) {
             </span>
             <div className="min-w-0 leading-tight">
               <div className="truncate text-[13px] font-semibold">{ownerName}</div>
-              <div className="dw-faint text-[11px]">Owner</div>
+              <div className="dw-faint truncate text-[11px]">{ownerSub}</div>
             </div>
           </div>
           <button
             type="button"
-            onClick={signOut}
+            onClick={() => void signOut()}
             title="Sign out"
             aria-label="Sign out"
             className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--cb-muted)] transition-colors hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)]"
