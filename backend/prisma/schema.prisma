@@ -1,0 +1,205 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum HttpMethod {
+  GET
+  HEAD
+  POST
+}
+
+enum MonitorStatus {
+  PENDING
+  UP
+  DEGRADED
+  DOWN
+  PAUSED
+}
+
+enum CheckOutcome {
+  UP
+  DEGRADED
+  DOWN
+}
+
+enum IncidentType {
+  AVAILABILITY
+  LATENCY
+  SCHEMA
+}
+
+enum AlertChannelType {
+  EMAIL
+  WEBHOOK
+}
+
+enum AlertEvent {
+  OPENED
+  RESOLVED
+}
+
+enum DeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model User {
+  id           String    @id @default(cuid())
+  name         String
+  email        String    @unique
+  passwordHash String?
+  githubId     String?   @unique
+  failedLogins Int       @default(0)
+  lockedUntil  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions      Session[]
+  monitors      Monitor[]
+  alertChannels AlertChannel[]
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  familyId  String
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+model Monitor {
+  id                 String        @id @default(cuid())
+  userId             String
+  name               String
+  url                String
+  method             HttpMethod    @default(GET)
+  encryptedHeaders   String?
+  encryptedBody      String?
+  expectedStatuses   Int[]
+  intervalSeconds    Int
+  timeoutMs          Int           @default(10000)
+  latencyThresholdMs Int?
+  failureThreshold   Int           @default(3)
+  status             MonitorStatus @default(PENDING)
+  isPaused           Boolean       @default(false)
+  deletedAt          DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  checks     CheckResult[]
+  schemas    SchemaVersion[]
+  incidents  Incident[]
+  dailyStats DailyStat[]
+
+  @@index([userId, deletedAt])
+}
+
+model CheckResult {
+  id              String       @id @default(cuid())
+  monitorId       String
+  checkedAt       DateTime     @default(now())
+  outcome         CheckOutcome
+  statusCode      Int?
+  latencyMs       Int
+  errorType       String?
+  responseBytes   Int?
+  failureSample   Json?
+  schemaVersionId String?
+
+  monitor       Monitor        @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  schemaVersion SchemaVersion? @relation(fields: [schemaVersionId], references: [id], onDelete: SetNull)
+
+  @@index([monitorId, checkedAt(sort: Desc)])
+}
+
+model SchemaVersion {
+  id             String   @id @default(cuid())
+  monitorId      String
+  version        Int
+  schema         Json
+  baselineSample Json?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  monitor Monitor       @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  checks  CheckResult[]
+
+  @@unique([monitorId, version])
+  @@index([monitorId, isActive])
+}
+
+model Incident {
+  id             String       @id @default(cuid())
+  monitorId      String
+  type           IncidentType
+  startedAt      DateTime     @default(now())
+  acknowledgedAt DateTime?
+  resolvedAt     DateTime?
+  details        Json
+
+  monitor    Monitor         @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  deliveries AlertDelivery[]
+
+  @@index([monitorId, type, resolvedAt])
+}
+
+model AlertChannel {
+  id              String           @id @default(cuid())
+  userId          String
+  type            AlertChannelType
+  encryptedTarget String
+  encryptedSecret String?
+  verifiedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries AlertDelivery[]
+
+  @@index([userId])
+}
+
+model AlertDelivery {
+  id         String         @id @default(cuid())
+  incidentId String
+  channelId  String
+  event      AlertEvent
+  status     DeliveryStatus @default(PENDING)
+  attempts   Int            @default(0)
+  lastError  String?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  incident Incident     @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  channel  AlertChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@index([incidentId])
+}
+
+model DailyStat {
+  id         String   @id @default(cuid())
+  monitorId  String
+  date       DateTime @db.Date
+  total      Int
+  successful Int
+  avgLatency Float
+  p95Latency Float
+
+  monitor Monitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+
+  @@unique([monitorId, date])
+}
