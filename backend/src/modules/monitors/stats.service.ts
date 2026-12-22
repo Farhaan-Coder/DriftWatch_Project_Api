@@ -45,6 +45,9 @@ export function computePercentile95(latencies: number[]): number | null {
   return Math.round(sorted[idx]);
 }
 
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+
 function isSuccessfulOutcome(outcome: CheckOutcome): boolean {
   return outcome === "UP" || outcome === "DEGRADED";
 }
@@ -95,6 +98,19 @@ function bucketRawChecks(
         status: classifyBucketStatus(entry),
       };
     });
+}
+
+function pick24hBucketSizeMs(rows: Array<{ checkedAt: Date }>, hourlyCount: number): number {
+  if (hourlyCount >= 3 || rows.length < 2) return HOUR_MS;
+
+  const first = rows[0];
+  const last = rows[rows.length - 1];
+  if (!first || !last) return HOUR_MS;
+
+  const spanMs = last.checkedAt.getTime() - first.checkedAt.getTime();
+  if (spanMs <= 30 * MINUTE_MS) return MINUTE_MS;
+  if (spanMs <= 2 * HOUR_MS) return 5 * MINUTE_MS;
+  return 15 * MINUTE_MS;
 }
 
 function utcDayStart(date: Date): Date {
@@ -156,8 +172,11 @@ export async function computeMonitorStats(
   const total30d = dailyTotal + rawTodayRows.length;
   const ok30d = dailyOk + okToday;
 
-  const series24h = bucketRawChecks(raw24hRows, 60 * 60 * 1000);
-  const series7d = bucketRawChecks(raw7dRows, 6 * 60 * 60 * 1000);
+  const hourlySeries24h = bucketRawChecks(raw24hRows, HOUR_MS);
+  const bucket24hMs = pick24hBucketSizeMs(raw24hRows, hourlySeries24h.length);
+  const series24h =
+    bucket24hMs === HOUR_MS ? hourlySeries24h : bucketRawChecks(raw24hRows, bucket24hMs);
+  const series7d = bucketRawChecks(raw7dRows, 6 * HOUR_MS);
 
   const series30d: LatencySeriesPoint[] = daily30dRows.map((d) => ({
     timestamp: d.date.toISOString(),

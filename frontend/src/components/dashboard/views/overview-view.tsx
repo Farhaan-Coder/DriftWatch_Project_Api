@@ -230,6 +230,7 @@ export function LatencyAreaChart({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const activeSeries = series;
+  const isSinglePoint = activeSeries.length === 1;
 
   const W = 640;
   const H = 166;
@@ -240,11 +241,15 @@ export function LatencyAreaChart({
   const plotH = H - padTop - padBottom;
   const baselineY = padTop + plotH;
 
-  const maxVal = Math.max(thresholdMs * 1.25, ...activeSeries.map((d) => d.p95Ms), 100);
+  const maxVal = Math.max(thresholdMs * 1.25, ...activeSeries.map((d) => d.p95Ms * 1.15), 100);
   const yOf = (val: number) =>
     padTop + plotH - Math.max(0, Math.min(1, val / maxVal)) * plotH;
   const xOf = (idx: number) =>
-    activeSeries.length <= 1 ? padX : padX + (idx / (activeSeries.length - 1)) * plotW;
+    isSinglePoint
+      ? padX + plotW / 2
+      : activeSeries.length === 0
+        ? padX
+        : padX + (idx / (activeSeries.length - 1)) * plotW;
 
   const p95Coords = activeSeries.map((pt, idx) => ({
     x: xOf(idx),
@@ -257,15 +262,15 @@ export function LatencyAreaChart({
     pt,
   }));
 
-  const p95Line = buildSmoothLinePath(p95Coords, padTop, baselineY);
-  const avgLine = buildSmoothLinePath(avgCoords, padTop, baselineY);
+  const p95Line = isSinglePoint ? "" : buildSmoothLinePath(p95Coords, padTop, baselineY);
+  const avgLine = isSinglePoint ? "" : buildSmoothLinePath(avgCoords, padTop, baselineY);
 
   const p95Area =
-    p95Coords[0] && p95Coords[p95Coords.length - 1]
+    !isSinglePoint && p95Coords[0] && p95Coords[p95Coords.length - 1]
       ? `${p95Line} L ${p95Coords[p95Coords.length - 1]!.x.toFixed(1)} ${baselineY.toFixed(1)} L ${p95Coords[0]!.x.toFixed(1)} ${baselineY.toFixed(1)} Z`
       : "";
   const avgArea =
-    avgCoords[0] && avgCoords[avgCoords.length - 1]
+    !isSinglePoint && avgCoords[0] && avgCoords[avgCoords.length - 1]
       ? `${avgLine} L ${avgCoords[avgCoords.length - 1]!.x.toFixed(1)} ${baselineY.toFixed(1)} L ${avgCoords[0]!.x.toFixed(1)} ${baselineY.toFixed(1)} Z`
       : "";
 
@@ -540,39 +545,41 @@ export function LatencyAreaChart({
 
           {/* Dotted point markers along both curves */}
           <div className="pointer-events-none absolute inset-0">
+            {avgCoords.map((c, idx) => {
+              const isSelected = idx === hoverIdx;
+              const isProminent = isSelected || isSinglePoint;
+              return (
+                <span
+                  key={`avg-dot-${idx}-${c.pt.label}`}
+                  style={{
+                    left: `${(c.x / W) * 100}%`,
+                    top: `${(c.y / H) * 100}%`,
+                  }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] bg-transparent transition-all duration-150 ${
+                    isProminent ? "h-3.5 w-3.5" : "h-2.5 w-2.5 opacity-75"
+                  } ${
+                    isSelected
+                      ? "border-[var(--cb-primary)] ring-3 ring-[var(--cb-well)]"
+                      : "border-[var(--cb-muted)]"
+                  }`}
+                />
+              );
+            })}
             {p95Coords.map((c, idx) => {
               const isSelected = idx === hoverIdx;
+              const isProminent = isSelected || isSinglePoint;
               const isOver = c.pt.p95Ms > thresholdMs;
               return (
                 <span
-                  key={`p95-dot-${c.pt.label}`}
+                  key={`p95-dot-${idx}-${c.pt.label}`}
                   style={{
                     left: `${(c.x / W) * 100}%`,
                     top: `${(c.y / H) * 100}%`,
                     background: isOver ? "var(--cb-warn)" : "var(--cb-primary)",
                   }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-150 ${
-                    isSelected
-                      ? "h-2.5 w-2.5 scale-110 ring-4 ring-[var(--cb-well)]"
-                      : "h-1.5 w-1.5 opacity-75"
-                  }`}
-                />
-              );
-            })}
-            {avgCoords.map((c, idx) => {
-              const isSelected = idx === hoverIdx;
-              return (
-                <span
-                  key={`avg-dot-${c.pt.label}`}
-                  style={{
-                    left: `${(c.x / W) * 100}%`,
-                    top: `${(c.y / H) * 100}%`,
-                  }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-[var(--cb-muted)] bg-[var(--cb-surface)] transition-all duration-150 ${
-                    isSelected
-                      ? "h-2.5 w-2.5 scale-110 border-[var(--cb-primary)] ring-3 ring-[var(--cb-well)]"
-                      : "h-1.5 w-1.5 opacity-70"
-                  }`}
+                    isProminent ? "h-2 w-2" : "h-1.5 w-1.5 opacity-85"
+                  } ${isSelected ? "ring-2 ring-[var(--cb-surface)]" : ""}`}
                 />
               );
             })}
@@ -592,11 +599,20 @@ export function LatencyAreaChart({
           </div>
         </div>
 
-          <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] dw-faint">
+          <div
+            className={`mt-2 flex items-center font-mono text-[10.5px] dw-faint ${
+              isSinglePoint ? "justify-center" : "justify-between"
+            }`}
+          >
             {axisLabels.map((lbl, idx) => (
               <span key={`${lbl}-${idx}`}>{lbl}</span>
             ))}
           </div>
+          {isSinglePoint && (
+            <p className="mt-1.5 text-center text-[11.5px] dw-faint">
+              Collecting more checks — trend curve appears once 2+ time points are recorded.
+            </p>
+          )}
         </div>
       )}
     </div>
