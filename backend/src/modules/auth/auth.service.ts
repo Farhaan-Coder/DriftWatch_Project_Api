@@ -43,14 +43,17 @@ export interface OAuthProfile {
 }
 
 export type GitHubProfile = OAuthProfile;
-export type GoogleProfile = OAuthProfile;
+
+export interface GoogleProfile extends OAuthProfile {
+  emailVerified: boolean;
+}
 
 export interface GitHubOAuthClient {
   exchangeCodeForProfile(code: string, env: Env): Promise<GitHubProfile>;
 }
 
 export interface GoogleOAuthClient {
-  exchangeCodeForProfile(code: string, env: Env): Promise<GoogleProfile>;
+  exchangeCodeForProfile(code: string, env: Env, codeVerifier?: string): Promise<GoogleProfile>;
 }
 
 export const defaultGitHubOAuthClient: GitHubOAuthClient = {
@@ -140,9 +143,24 @@ export const defaultGitHubOAuthClient: GitHubOAuthClient = {
 };
 
 export const defaultGoogleOAuthClient: GoogleOAuthClient = {
-  async exchangeCodeForProfile(code: string, env: Env): Promise<GoogleProfile> {
+  async exchangeCodeForProfile(
+    code: string,
+    env: Env,
+    codeVerifier?: string,
+  ): Promise<GoogleProfile> {
     if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_CALLBACK_URL) {
       throw new AppError(404, "NOT_FOUND", "Google OAuth is not configured");
+    }
+
+    const tokenBody = new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      code,
+      redirect_uri: env.GOOGLE_CALLBACK_URL,
+      grant_type: "authorization_code",
+    });
+    if (codeVerifier) {
+      tokenBody.set("code_verifier", codeVerifier);
     }
 
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -151,13 +169,7 @@ export const defaultGoogleOAuthClient: GoogleOAuthClient = {
         Accept: "application/json",
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
-        code,
-        redirect_uri: env.GOOGLE_CALLBACK_URL,
-        grant_type: "authorization_code",
-      }),
+      body: tokenBody,
       signal: AbortSignal.timeout(10_000),
     });
 
@@ -189,7 +201,7 @@ export const defaultGoogleOAuthClient: GoogleOAuthClient = {
       email_verified?: boolean;
     };
 
-    if (!googleUser.sub || !googleUser.email || googleUser.email_verified !== true) {
+    if (!googleUser.sub || !googleUser.email) {
       throw new AppError(
         400,
         "INVALID_REQUEST",
@@ -202,6 +214,7 @@ export const defaultGoogleOAuthClient: GoogleOAuthClient = {
       id: String(googleUser.sub),
       name: (googleUser.name || normalizedEmail.split("@")[0]).trim(),
       email: normalizedEmail,
+      emailVerified: googleUser.email_verified === true,
     };
   },
 };
@@ -493,24 +506,29 @@ export function createAuthService(
       };
     },
 
-    buildGoogleAuthorizeUrl(): { url: string; state: string } {
+    buildGoogleAuthorizeUrl(): { url: string; state: string; codeVerifier: string } {
       if (!isGoogleOAuthEnabled(env) || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CALLBACK_URL) {
         throw new AppError(404, "NOT_FOUND", "Google OAuth is not configured");
       }
 
       const state = crypto.randomBytes(32).toString("hex");
+      const codeVerifier = crypto.randomBytes(32).toString("base64url");
+      const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
       const params = new URLSearchParams({
         client_id: env.GOOGLE_CLIENT_ID,
         redirect_uri: env.GOOGLE_CALLBACK_URL,
         response_type: "code",
         scope: "openid email profile",
         state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
         prompt: "select_account",
       });
 
       return {
         url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
         state,
+        codeVerifier,
       };
     },
 
@@ -537,6 +555,7 @@ export function createAuthService(
       state: string,
       expectedState: string | undefined,
       userAgent?: string,
+      codeVerifier?: string,
     ): Promise<AuthResult> {
       if (!isGoogleOAuthEnabled(env)) {
         throw new AppError(404, "NOT_FOUND", "Google OAuth is not configured");
@@ -546,7 +565,19 @@ export function createAuthService(
         throw new AppError(401, "UNAUTHORIZED", "Invalid OAuth state");
       }
 
-      const profile = await googleClient.exchangeCodeForProfile(code, env);
+      if (!codeVerifier) {
+        throw new AppError(401, "UNAUTHORIZED", "Missing OAuth PKCE verifier");
+      }
+
+      const profile = await googleClient.exchangeCodeForProfile(code, env, codeVerifier);
+      if (!profile.emailVerified) {
+        throw new AppError(
+          400,
+          "INVALID_REQUEST",
+          "A verified email address on your Google account is required",
+        );
+      }
+
       return completeOAuthSession("googleId", profile, userAgent);
     },
   };

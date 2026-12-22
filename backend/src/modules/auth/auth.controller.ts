@@ -1,13 +1,15 @@
 import type { CookieOptions, NextFunction, Request, Response } from "express";
 import type { Env } from "../../config/env";
+import { AppError } from "../../utils/errors";
 import { REFRESH_TOKEN_TTL_SECONDS } from "../../utils/jwt";
 import { sendSuccess } from "../../utils/response";
-import type { LoginInput, RegisterInput } from "./auth.schema";
+import type { LoginInput, OAuthCallbackQuery, RegisterInput } from "./auth.schema";
 import type { createAuthService } from "./auth.service";
 
 export const REFRESH_COOKIE_NAME = "refreshToken";
 export const OAUTH_STATE_COOKIE_NAME = "oauth_state";
 export const GOOGLE_OAUTH_STATE_COOKIE_NAME = "google_oauth_state";
+export const GOOGLE_OAUTH_VERIFIER_COOKIE_NAME = "google_oauth_verifier";
 
 export const REFRESH_COOKIE_CLEAR_OPTIONS: CookieOptions = {
   httpOnly: true,
@@ -50,6 +52,24 @@ export const GOOGLE_OAUTH_STATE_COOKIE_OPTIONS: CookieOptions = oauthStateCookie
 );
 
 type AuthService = ReturnType<typeof createAuthService>;
+
+function parseCallbackOrRedirect(
+  res: Response,
+  clientUrl: string,
+): { code: string; state: string } | null {
+  const query = (res.locals.validated as { query: OAuthCallbackQuery }).query;
+  if (query.error) {
+    const reason = query.error === "access_denied" ? "cancelled" : "failed";
+    res.redirect(302, `${clientUrl}/login?oauth_error=${reason}`);
+    return null;
+  }
+
+  if (!query.code || !query.state) {
+    throw new AppError(400, "VALIDATION_ERROR", "Authorization code and state are required");
+  }
+
+  return { code: query.code, state: query.state };
+}
 
 export function createAuthController(authService: AuthService, env: Env) {
   return {
@@ -125,10 +145,12 @@ export function createAuthController(authService: AuthService, env: Env) {
         const expectedState = req.cookies?.[OAUTH_STATE_COOKIE_NAME] as string | undefined;
         res.clearCookie(OAUTH_STATE_COOKIE_NAME, OAUTH_STATE_COOKIE_CLEAR_OPTIONS);
 
-        const query = (res.locals.validated as { query: { code: string; state: string } }).query;
+        const callback = parseCallbackOrRedirect(res, env.CLIENT_URL);
+        if (!callback) return;
+
         const result = await authService.completeGitHubOAuth(
-          query.code,
-          query.state,
+          callback.code,
+          callback.state,
           expectedState,
           req.get("user-agent"),
         );
@@ -143,8 +165,13 @@ export function createAuthController(authService: AuthService, env: Env) {
 
     googleStart: (_req: Request, res: Response, next: NextFunction): void => {
       try {
-        const { url, state } = authService.buildGoogleAuthorizeUrl();
+        const { url, state, codeVerifier } = authService.buildGoogleAuthorizeUrl();
         res.cookie(GOOGLE_OAUTH_STATE_COOKIE_NAME, state, GOOGLE_OAUTH_STATE_COOKIE_OPTIONS);
+        res.cookie(
+          GOOGLE_OAUTH_VERIFIER_COOKIE_NAME,
+          codeVerifier,
+          GOOGLE_OAUTH_STATE_COOKIE_OPTIONS,
+        );
         res.redirect(302, url);
       } catch (err) {
         next(err);
@@ -154,14 +181,19 @@ export function createAuthController(authService: AuthService, env: Env) {
     googleCallback: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
         const expectedState = req.cookies?.[GOOGLE_OAUTH_STATE_COOKIE_NAME] as string | undefined;
+        const codeVerifier = req.cookies?.[GOOGLE_OAUTH_VERIFIER_COOKIE_NAME] as string | undefined;
         res.clearCookie(GOOGLE_OAUTH_STATE_COOKIE_NAME, GOOGLE_OAUTH_STATE_COOKIE_CLEAR_OPTIONS);
+        res.clearCookie(GOOGLE_OAUTH_VERIFIER_COOKIE_NAME, GOOGLE_OAUTH_STATE_COOKIE_CLEAR_OPTIONS);
 
-        const query = (res.locals.validated as { query: { code: string; state: string } }).query;
+        const callback = parseCallbackOrRedirect(res, env.CLIENT_URL);
+        if (!callback) return;
+
         const result = await authService.completeGoogleOAuth(
-          query.code,
-          query.state,
+          callback.code,
+          callback.state,
           expectedState,
           req.get("user-agent"),
+          codeVerifier,
         );
 
         // Set SameSite=Strict refresh cookie on the 302 redirect back to same-origin CLIENT_URL.

@@ -514,8 +514,8 @@ describe("Phase 2 Authentication & Users API", () => {
     expect(refreshRes.body.data.user.googleConnected).toBe(false);
   });
 
-  it("enables Google OAuth only when configured, validates state, and issues working refresh cookie on redirect", async () => {
-    const { prisma } = createInMemoryPrisma();
+  it("enables Google OAuth only when configured, validates state & PKCE, rejects unverified email, and links/creates accounts", async () => {
+    const { prisma, users } = createInMemoryPrisma();
 
     const oauthEnv = parseEnv({
       NODE_ENV: "test",
@@ -532,10 +532,19 @@ describe("Phase 2 Authentication & Users API", () => {
       GOOGLE_CALLBACK_URL: "http://localhost:3000/api/v1/auth/google/callback",
     });
 
+    let nextProfile = {
+      id: "google-sub-123",
+      name: "Ada Google",
+      email: "ada@gmail.com",
+      emailVerified: true,
+    };
+
     const mockGoogleClient: GoogleOAuthClient = {
-      async exchangeCodeForProfile(code) {
+      async exchangeCodeForProfile(code, _env, codeVerifier) {
         expect(code).toBe("google_auth_code");
-        return { id: "google-sub-123", name: "Ada Google", email: "ada@gmail.com" };
+        expect(typeof codeVerifier).toBe("string");
+        expect((codeVerifier ?? "").length).toBeGreaterThan(20);
+        return nextProfile;
       },
     };
 
@@ -554,21 +563,59 @@ describe("Phase 2 Authentication & Users API", () => {
     const startRes = await request(oauthApp).get("/api/v1/auth/google");
     expect(startRes.status).toBe(302);
     expect(startRes.headers.location).toContain("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(startRes.headers.location).toContain("code_challenge_method=S256");
 
-    const stateCookie = extractCookie(
-      startRes.headers["set-cookie"] as unknown as string[],
-      "google_oauth_state",
-    );
+    const setCookies = startRes.headers["set-cookie"] as unknown as string[];
+    const stateCookieLine = setCookies.find((c) => c.startsWith("google_oauth_state="));
+    const verifierCookieLine = setCookies.find((c) => c.startsWith("google_oauth_verifier="));
+    expect(stateCookieLine).toContain("HttpOnly");
+    expect(stateCookieLine).toContain("Secure");
+    expect(stateCookieLine).toContain("SameSite=Lax");
+    expect(verifierCookieLine).toContain("HttpOnly");
+    expect(verifierCookieLine).toContain("Secure");
+    expect(verifierCookieLine).toContain("SameSite=Lax");
+
+    const stateCookie = extractCookie(setCookies, "google_oauth_state");
+    const verifierCookie = extractCookie(setCookies, "google_oauth_verifier");
     const state = stateCookie.split("=")[1];
 
+    // Mismatched state must be rejected
     const badCallback = await request(oauthApp)
       .get("/api/v1/auth/google/callback?code=google_auth_code&state=tampered")
-      .set("Cookie", stateCookie);
+      .set("Cookie", [stateCookie, verifierCookie]);
     expect(badCallback.status).toBe(401);
 
+    // Cancellation redirects safely to /login?oauth_error=cancelled
+    const cancelledCallback = await request(oauthApp)
+      .get(`/api/v1/auth/google/callback?error=access_denied&state=${state}`)
+      .set("Cookie", [stateCookie, verifierCookie]);
+    expect(cancelledCallback.status).toBe(302);
+    expect(cancelledCallback.headers.location).toBe("http://localhost:3000/login?oauth_error=cancelled");
+
+    // Unverified Google email must be rejected without creating a user
+    nextProfile = {
+      id: "google-sub-unverified",
+      name: "Unverified User",
+      email: "unverified@gmail.com",
+      emailVerified: false,
+    };
+    const unverifiedCallback = await request(oauthApp)
+      .get(`/api/v1/auth/google/callback?code=google_auth_code&state=${state}`)
+      .set("Cookie", [stateCookie, verifierCookie]);
+    expect(unverifiedCallback.status).toBe(400);
+    expect(unverifiedCallback.body.error.code).toBe("INVALID_REQUEST");
+    expect(users).toHaveLength(0);
+
+    // Verified callback creates user, sets SameSite=Strict refreshToken cookie, redirects to dashboard
+    nextProfile = {
+      id: "google-sub-123",
+      name: "Ada Google",
+      email: "ada@gmail.com",
+      emailVerified: true,
+    };
     const okCallback = await request(oauthApp)
       .get(`/api/v1/auth/google/callback?code=google_auth_code&state=${state}`)
-      .set("Cookie", stateCookie);
+      .set("Cookie", [stateCookie, verifierCookie]);
     expect(okCallback.status).toBe(302);
     expect(okCallback.headers.location).toBe("http://localhost:3000/dashboard");
 
@@ -590,5 +637,31 @@ describe("Phase 2 Authentication & Users API", () => {
       .send({ email: "ada@gmail.com", password: "SomePassword123!" });
     expect(passwordAttempt.status).toBe(401);
     expect(passwordAttempt.body.error.message).toContain("Google");
+
+    // Existing email user gets linked on verified Google OAuth login
+    await request(oauthApp)
+      .post("/api/v1/auth/register")
+      .send({ name: "Existing Dev", email: "linked@gmail.com", password: "StrongPassword123!" });
+
+    const linkStart = await request(oauthApp).get("/api/v1/auth/google");
+    const linkCookies = linkStart.headers["set-cookie"] as unknown as string[];
+    const linkStateCookie = extractCookie(linkCookies, "google_oauth_state");
+    const linkVerifierCookie = extractCookie(linkCookies, "google_oauth_verifier");
+    const linkState = linkStateCookie.split("=")[1];
+
+    nextProfile = {
+      id: "google-sub-linked",
+      name: "Existing Dev",
+      email: "linked@gmail.com",
+      emailVerified: true,
+    };
+    const linkCallback = await request(oauthApp)
+      .get(`/api/v1/auth/google/callback?code=google_auth_code&state=${linkState}`)
+      .set("Cookie", [linkStateCookie, linkVerifierCookie]);
+    expect(linkCallback.status).toBe(302);
+    expect(linkCallback.headers.location).toBe("http://localhost:3000/dashboard");
+
+    const linkedUser = users.find((u) => u.email === "linked@gmail.com");
+    expect(linkedUser?.googleId).toBe("google-sub-linked");
   });
 });

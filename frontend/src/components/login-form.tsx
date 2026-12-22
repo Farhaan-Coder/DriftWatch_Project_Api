@@ -37,6 +37,25 @@ export function LoginForm({
     }
   }, [authLoading, isAuthenticated, router]);
 
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const params = new URLSearchParams(window.location.search);
+      const oauthError = params.get("oauth_error");
+      if (!oauthError) return;
+
+      setError(
+        oauthError === "cancelled"
+          ? "Sign-in was cancelled. Please try again."
+          : "Unable to complete OAuth sign-in. Please try again.",
+      );
+      params.delete("oauth_error");
+      const nextSearch = params.toString();
+      const nextUrl = nextSearch ? `${window.location.pathname}?${nextSearch}` : window.location.pathname;
+      window.history.replaceState({}, "", nextUrl);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError(null);

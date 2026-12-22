@@ -29,8 +29,10 @@ export const loginSchema = z.object({
 });
 
 export const oauthCallbackQuerySchema = z.object({
-  code: z.string().min(1, "Authorization code is required"),
-  state: z.string().min(1, "OAuth state is required"),
+  code: z.string().min(1, "Authorization code is required").optional(),
+  state: z.string().min(1, "OAuth state is required").optional(),
+  error: z.string().min(1).optional(),
+  error_description: z.string().optional(),
 });
 
 export const githubCallbackQuerySchema = oauthCallbackQuerySchema;
