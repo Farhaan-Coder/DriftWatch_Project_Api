@@ -1,11 +1,9 @@
 import type { CheckOutcome, HttpMethod } from "@prisma/client";
 import { AppError } from "../utils/errors";
+import { MAX_SAMPLE_BYTES, redactSensitiveValue } from "./schemaEngine";
 import { safeFetch, type SafeFetchOptions } from "./ssrfGuard";
 
-export const MAX_FAILURE_SAMPLE_BYTES = 64 * 1024; // 64 KB
-
-const SENSITIVE_KEY_PATTERN =
-  /^(authorization|proxy-authorization|cookie|set-cookie|token|access_token|refresh_token|id_token|password|passwd|secret|client_secret|api_key|apikey|x-api-key|private_key)$/i;
+export const MAX_FAILURE_SAMPLE_BYTES = MAX_SAMPLE_BYTES; // 64 KB
 
 export interface CheckTargetInput {
   url: string;
@@ -16,6 +14,7 @@ export interface CheckTargetInput {
   timeoutMs: number;
   latencyThresholdMs?: number | null;
   allowPrivateTargets?: boolean;
+  includeRawResponse?: boolean;
   safeFetchFn?: typeof safeFetch;
   fetchOptions?: Pick<SafeFetchOptions, "lookup" | "fetchImpl" | "createDispatcher">;
 }
@@ -38,31 +37,11 @@ export interface CheckExecutionResult {
   responseBytes: number | null;
   failureSample: FailureSample | null;
   message: string;
+  contentType?: string | null;
+  rawBodyBytes?: Uint8Array;
 }
 
-function redactObject(value: unknown, depth = 0): unknown {
-  if (depth > 8 || value === null || value === undefined) return value;
-  if (Array.isArray(value)) {
-    return value.slice(0, 100).map((item) => redactObject(item, depth + 1));
-  }
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(key)) {
-        out[key] = "[REDACTED]";
-      } else {
-        out[key] = redactObject(entry, depth + 1);
-      }
-    }
-    return out;
-  }
-  if (typeof value === "string") {
-    return value.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]");
-  }
-  return value;
-}
-
-function buildFailureSample(
+export function buildFailureSample(
   errorType: string,
   message: string,
   statusCode: number | null,
@@ -86,10 +65,10 @@ function buildFailureSample(
   );
   const wasTruncated = bodyBytes.byteLength > maxPreviewBytes;
 
-  if (!wasTruncated && contentType?.toLowerCase().includes("json")) {
+  if (!wasTruncated && (!contentType || contentType.toLowerCase().includes("json"))) {
     try {
       const parsed = JSON.parse(rawText) as unknown;
-      const redacted = redactObject(parsed);
+      const redacted = redactSensitiveValue(parsed);
       const serialized = JSON.stringify(redacted);
       if (Buffer.byteLength(serialized, "utf8") <= MAX_FAILURE_SAMPLE_BYTES - 1024) {
         sample.bodyPreview = redacted;
@@ -226,6 +205,9 @@ export async function executeMonitorCheck(
           res.bodyBytes,
         ),
         message,
+        ...(input.includeRawResponse
+          ? { contentType, rawBodyBytes: res.bodyBytes }
+          : {}),
       };
     }
 
@@ -238,6 +220,9 @@ export async function executeMonitorCheck(
       responseBytes: res.byteLength,
       failureSample: null,
       message: `${input.method} ${input.url} returned HTTP ${res.statusCode} in ${latencyMs} ms`,
+      ...(input.includeRawResponse
+        ? { contentType, rawBodyBytes: res.bodyBytes }
+        : {}),
     };
   } catch (err) {
     const latencyMs = Math.max(1, Math.round(performance.now() - start));

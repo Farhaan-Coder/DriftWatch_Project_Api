@@ -12,11 +12,14 @@ import {
 } from "./monitors.schema";
 import { monitorStatsQuerySchema } from "./stats.schema";
 import type { createMonitorsController } from "./monitors.controller";
+import type { createSchemasController } from "../schemas/schemas.controller";
+import { createSchemasRouter } from "../schemas/schemas.routes";
 
 export function createMonitorsRouter(
   controller: ReturnType<typeof createMonitorsController>,
   requireAuthMiddleware: RequestHandler,
   testRateLimitMax = 15,
+  schemasController?: ReturnType<typeof createSchemasController>,
 ): Router {
   const router = Router();
 
@@ -62,6 +65,27 @@ export function createMonitorsRouter(
     validate({ params: monitorIdParamSchema, query: monitorStatsQuerySchema }),
     controller.getStats,
   );
+
+  if (schemasController) {
+    const captureRateLimiter = rateLimit({
+      windowMs: 60 * 1000,
+      max: testRateLimitMax,
+      standardHeaders: "draft-8",
+      legacyHeaders: false,
+      keyGenerator: (req) => req.user?.id ?? "anonymous",
+      skip: (req) => (req.body as { action?: string } | undefined)?.action !== "capture",
+      handler(_req, _res, next) {
+        next(
+          new AppError(
+            429,
+            "RATE_LIMIT_EXCEEDED",
+            "Too many schema capture requests, please wait a moment before trying again",
+          ),
+        );
+      },
+    });
+    router.use("/:id/schemas", createSchemasRouter(schemasController, captureRateLimiter));
+  }
 
   return router;
 }

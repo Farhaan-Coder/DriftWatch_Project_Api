@@ -22,6 +22,7 @@
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "ajv": "^8.20.0",
     "bcrypt": "6.0.0",
     "bullmq": "6.9.0",
     "cookie-parser": "1.4.7",

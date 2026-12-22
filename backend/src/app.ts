@@ -35,8 +35,15 @@ import { createAlertChannelsService } from "./modules/alert-channels/alert-chann
 import { createDashboardController } from "./modules/dashboard/dashboard.controller";
 import { createDashboardRouter } from "./modules/dashboard/dashboard.routes";
 import { createDashboardService } from "./modules/dashboard/dashboard.service";
-import { getChecksQueue } from "./queues/queues";
-import { createBullMqCheckScheduler, type CheckScheduler } from "./queues/scheduler";
+import { createSchemasController } from "./modules/schemas/schemas.controller";
+import { createSchemasService } from "./modules/schemas/schemas.service";
+import type { PendingAlertDispatch } from "./queues/processors/checks.processor";
+import { getAlertsQueue, getChecksQueue } from "./queues/queues";
+import {
+  createBullMqCheckScheduler,
+  enqueueAlertJob,
+  type CheckScheduler,
+} from "./queues/scheduler";
 import { createSmtpEmailSender, type EmailSender } from "./services/email";
 import type { safeFetch } from "./services/ssrfGuard";
 import { AppError } from "./utils/errors";
@@ -54,6 +61,7 @@ export interface AppDependencies {
   checkScheduler?: CheckScheduler;
   safeFetchFn?: typeof safeFetch;
   emailSender?: EmailSender;
+  enqueueAlert?: (dispatch: PendingAlertDispatch) => Promise<void>;
 }
 
 export function createApp(deps: AppDependencies = {}): Express {
@@ -123,6 +131,19 @@ export function createApp(deps: AppDependencies = {}): Express {
 
   const dashboardService = createDashboardService(lazyPrisma);
   const dashboardController = createDashboardController(dashboardService);
+
+  const dispatchAlert =
+    deps.enqueueAlert ??
+    (async (dispatch: PendingAlertDispatch) => {
+      await enqueueAlertJob(getAlertsQueue(), dispatch);
+    });
+  const schemasService = createSchemasService(
+    lazyPrisma,
+    env,
+    deps.safeFetchFn,
+    dispatchAlert,
+  );
+  const schemasController = createSchemasController(schemasService);
 
   const app = express();
   app.set("trust proxy", 1);
@@ -197,7 +218,12 @@ export function createApp(deps: AppDependencies = {}): Express {
   v1.use("/users", createUsersRouter(usersController, requireAuthMiddleware));
   v1.use(
     "/monitors",
-    createMonitorsRouter(monitorsController, requireAuthMiddleware, deps.testRateLimitMax),
+    createMonitorsRouter(
+      monitorsController,
+      requireAuthMiddleware,
+      deps.testRateLimitMax,
+      schemasController,
+    ),
   );
   v1.use("/incidents", createIncidentsRouter(incidentsController, requireAuthMiddleware));
   v1.use(

@@ -120,6 +120,9 @@ model CheckResult {
   responseBytes   Int?
   failureSample   Json?
   schemaVersionId String?
+  schemaDiff      Json?
+  latencyAnomaly  Boolean      @default(false)
+  schemaDrift     Boolean      @default(false)
 
   monitor       Monitor        @relation(fields: [monitorId], references: [id], onDelete: Cascade)
   schemaVersion SchemaVersion? @relation(fields: [schemaVersionId], references: [id], onDelete: SetNull)

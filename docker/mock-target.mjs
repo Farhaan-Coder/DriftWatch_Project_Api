@@ -1,6 +1,13 @@
 import http from "node:http";
 
-const VALID_MODES = new Set(["200", "500", "slow", "invalid"]);
+const VALID_MODES = new Set([
+  "200",
+  "500",
+  "slow",
+  "invalid",
+  "schema-drift",
+  "latency-spike",
+]);
 let currentMode = process.env.MOCK_TARGET_MODE && VALID_MODES.has(process.env.MOCK_TARGET_MODE)
   ? process.env.MOCK_TARGET_MODE
   : "200";
@@ -37,7 +44,11 @@ const server = http.createServer((req, res) => {
           // ignore
         }
         res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "mode must be one of: 200, 500, slow, invalid" }));
+        res.end(
+          JSON.stringify({
+            error: "mode must be one of: 200, 500, slow, invalid, schema-drift, latency-spike",
+          }),
+        );
       });
       return;
     }
@@ -62,11 +73,23 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (mode === "slow") {
-    const delayMs = Math.min(35_000, Math.max(100, Number(url.searchParams.get("delayMs") || 2500)));
+  if (mode === "slow" || mode === "latency-spike") {
+    const defaultDelay = mode === "latency-spike" ? 1500 : 2500;
+    const delayMs = Math.min(
+      35_000,
+      Math.max(100, Number(url.searchParams.get("delayMs") || defaultDelay)),
+    );
     setTimeout(() => {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, mode, delayMs }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          mode,
+          timestamp: new Date().toISOString(),
+          user: { id: 1, name: "Ada Lovelace" },
+          items: [{ id: 1, status: "active" }],
+        }),
+      );
     }, delayMs);
     return;
   }
@@ -77,12 +100,28 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (mode === "schema-drift") {
+    // Removes `items` (missing), changes `user.id` integer -> string (type_changed), adds `extraField` (added)
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        mode: "schema-drift",
+        timestamp: new Date().toISOString(),
+        user: { id: "usr-001", name: "Ada Lovelace" },
+        extraField: "unexpected-addition",
+      }),
+    );
+    return;
+  }
+
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(
     JSON.stringify({
       ok: true,
       mode: "200",
       timestamp: new Date().toISOString(),
+      user: { id: 1, name: "Ada Lovelace" },
       items: [{ id: 1, status: "active" }],
     }),
   );

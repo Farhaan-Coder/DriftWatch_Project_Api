@@ -24,6 +24,8 @@ import type {
   MonitorFormInput,
   MonitorStats,
   MonitorStatus,
+  SchemaFieldDiff,
+  SchemaVersionRecord,
   SessionUser,
   ThemeMode,
   ToastNotice,
@@ -54,6 +56,14 @@ interface BackendMonitor {
   updatedAt: string;
 }
 
+interface BackendSchemaDiffEntry {
+  path: string;
+  kind: "missing" | "added" | "type_changed";
+  summary: string;
+  beforeType?: string;
+  afterType?: string;
+}
+
 interface BackendCheckResult {
   id: string;
   monitorId: string;
@@ -63,7 +73,21 @@ interface BackendCheckResult {
   latencyMs: number;
   errorType: string | null;
   responseBytes: number | null;
+  failureSample?: {
+    errorType?: string;
+    message?: string;
+    bodyPreview?: unknown;
+    truncated?: boolean;
+  } | null;
   schemaVersionId: string | null;
+  schemaDiff?: {
+    schemaVersionId: string;
+    version: number;
+    diffs: BackendSchemaDiffEntry[];
+    totalDiffs: number;
+  } | null;
+  latencyAnomaly?: boolean;
+  schemaDrift?: boolean;
 }
 
 interface BackendTestCheckResult {
@@ -139,6 +163,21 @@ function toCheckRecord(item: BackendCheckResult): CheckRecord {
   const message = item.errorType
     ? `${item.errorType}${item.statusCode ? ` (HTTP ${item.statusCode})` : ""}`
     : `HTTP ${item.statusCode ?? "—"}`;
+  const mappedDiff = item.schemaDiff
+    ? {
+        schemaVersionId: item.schemaDiff.schemaVersionId,
+        version: item.schemaDiff.version,
+        totalDiffs: item.schemaDiff.totalDiffs,
+        diffs: item.schemaDiff.diffs.map((entry, idx) => ({
+          id: `${item.id}-diff-${idx}`,
+          path: entry.path,
+          kind: entry.kind,
+          summary: entry.summary,
+          beforeType: entry.beforeType,
+          afterType: entry.afterType,
+        })),
+      }
+    : null;
   return {
     id: item.id,
     timestampUtc,
@@ -146,7 +185,12 @@ function toCheckRecord(item: BackendCheckResult): CheckRecord {
     httpCode: item.statusCode,
     latencyMs: item.latencyMs,
     message,
-    schemaVersion: 1,
+    schemaVersion: mappedDiff?.version ?? 1,
+    schemaVersionId: item.schemaVersionId,
+    schemaDiff: mappedDiff,
+    latencyAnomaly: item.latencyAnomaly,
+    schemaDrift: item.schemaDrift,
+    failureSample: item.failureSample ?? null,
   };
 }
 
@@ -351,6 +395,29 @@ function toFrontendIncident(inc: BackendIncident): Incident {
     actor: "Worker",
   });
 
+  const rawDiffs = Array.isArray(details.diffs)
+    ? (details.diffs as BackendSchemaDiffEntry[])
+    : [];
+  const diffs: SchemaFieldDiff[] = rawDiffs.map((entry, idx) => ({
+    id: `${inc.id}-diff-${idx}`,
+    path: String(entry.path ?? "$"),
+    kind: entry.kind === "missing" || entry.kind === "added" ? entry.kind : "type_changed",
+    summary: String(entry.summary ?? "Schema difference detected"),
+    beforeType: typeof entry.beforeType === "string" ? entry.beforeType : undefined,
+    afterType: typeof entry.afterType === "string" ? entry.afterType : undefined,
+  }));
+
+  const latencyDetails =
+    kind === "latency"
+      ? {
+          latencyMs: typeof details.latencyMs === "number" ? details.latencyMs : null,
+          thresholdMs: typeof details.thresholdMs === "number" ? details.thresholdMs : null,
+          medianMs: typeof details.medianMs === "number" ? details.medianMs : null,
+          baselineSamples:
+            typeof details.baselineSamples === "number" ? details.baselineSamples : null,
+        }
+      : undefined;
+
   return {
     id: inc.id,
     code: `INC-${inc.id.slice(-4).toUpperCase()}`,
@@ -362,6 +429,8 @@ function toFrontendIncident(inc: BackendIncident): Incident {
     timeUtc: formatLocalDateTime(inc.startedAt),
     startedAgo: formatRelativeTime(inc.startedAt),
     summary: detailMessage,
+    diffs,
+    latencyDetails,
     timeline,
   };
 }
@@ -462,6 +531,13 @@ interface DriftWatchContextValue {
   updateMonitor: (id: string, input: MonitorFormInput) => Promise<Monitor>;
   deleteMonitor: (id: string) => Promise<void>;
   runTestCheck: (input: MonitorFormInput) => Promise<CheckRecord>;
+  fetchMonitorSchemas: (monitorId: string) => Promise<SchemaVersionRecord[]>;
+  captureMonitorSchema: (monitorId: string) => Promise<SchemaVersionRecord>;
+  saveMonitorSchema: (
+    monitorId: string,
+    schema: Record<string, unknown>,
+  ) => Promise<SchemaVersionRecord>;
+  acceptMonitorSchema: (monitorId: string) => Promise<SchemaVersionRecord>;
   captureBaseline: (monitorId: string) => void;
   acceptSchemaChanges: (monitorId: string) => void;
   acknowledgeIncident: (incidentId: string) => Promise<void>;
@@ -1072,61 +1148,78 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const fetchMonitorSchemas = useCallback(
+    async (monitorId: string): Promise<SchemaVersionRecord[]> => {
+      return apiFetch<SchemaVersionRecord[]>(`/api/v1/monitors/${monitorId}/schemas`);
+    },
+    [],
+  );
+
+  const captureMonitorSchema = useCallback(
+    async (monitorId: string): Promise<SchemaVersionRecord> => {
+      const created = await apiFetch<SchemaVersionRecord>(
+        `/api/v1/monitors/${monitorId}/schemas`,
+        {
+          method: "POST",
+          body: JSON.stringify({ action: "capture" }),
+        },
+      );
+      void refreshMonitors();
+      void refreshDashboardSummary();
+      toast(`Captured schema baseline v${created.version}`, "success");
+      return created;
+    },
+    [refreshDashboardSummary, refreshMonitors, toast],
+  );
+
+  const saveMonitorSchema = useCallback(
+    async (
+      monitorId: string,
+      schema: Record<string, unknown>,
+    ): Promise<SchemaVersionRecord> => {
+      const created = await apiFetch<SchemaVersionRecord>(
+        `/api/v1/monitors/${monitorId}/schemas`,
+        {
+          method: "POST",
+          body: JSON.stringify({ action: "save", schema }),
+        },
+      );
+      toast(`Saved schema version v${created.version}`, "success");
+      return created;
+    },
+    [toast],
+  );
+
+  const acceptMonitorSchema = useCallback(
+    async (monitorId: string): Promise<SchemaVersionRecord> => {
+      const created = await apiFetch<SchemaVersionRecord>(
+        `/api/v1/monitors/${monitorId}/schemas`,
+        {
+          method: "POST",
+          body: JSON.stringify({ action: "accept" }),
+        },
+      );
+      void refreshMonitors();
+      void refreshIncidents();
+      void refreshDashboardSummary();
+      toast(`Accepted schema drift as v${created.version}`, "success");
+      return created;
+    },
+    [refreshDashboardSummary, refreshIncidents, refreshMonitors, toast],
+  );
+
   const captureBaseline = useCallback(
     (monitorId: string) => {
-      setMonitors((prev) =>
-        prev.map((m) =>
-          m.id === monitorId
-            ? {
-                ...m,
-                baselineVersion: m.latestVersion,
-                schemaDiffs: [],
-                status: m.status === "degraded" && m.p95LatencyMs <= m.latencyThresholdMs ? "up" : m.status,
-              }
-            : m
-        )
-      );
-      toast("Fresh schema baseline captured", "success");
+      void captureMonitorSchema(monitorId);
     },
-    [toast]
+    [captureMonitorSchema]
   );
 
   const acceptSchemaChanges = useCallback(
     (monitorId: string) => {
-      setMonitors((prev) =>
-        prev.map((m) =>
-          m.id === monitorId
-            ? {
-                ...m,
-                baselineVersion: m.latestVersion,
-                schemaDiffs: [],
-                status: m.status === "degraded" && m.p95LatencyMs <= m.latencyThresholdMs ? "up" : m.status,
-              }
-            : m
-        )
-      );
-      setIncidents((prev) =>
-        prev.map((inc) =>
-          inc.monitorId === monitorId && inc.kind === "schema" && inc.state !== "resolved"
-            ? {
-                ...inc,
-                state: "resolved",
-                timeline: [
-                  {
-                    id: `t-${Date.now()}`,
-                    timeUtc: new Date().toISOString().slice(11, 16),
-                    text: "Incident resolved · Schema baseline promoted by operator.",
-                    actor: user?.name ?? "Operator",
-                  },
-                  ...inc.timeline,
-                ],
-              }
-            : inc
-        )
-      );
-      toast("Schema diff accepted as new baseline", "success");
+      void acceptMonitorSchema(monitorId);
     },
-    [toast, user?.name]
+    [acceptMonitorSchema]
   );
 
   const acknowledgeIncident = useCallback(
@@ -1323,6 +1416,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       updateMonitor,
       deleteMonitor,
       runTestCheck,
+      fetchMonitorSchemas,
+      captureMonitorSchema,
+      saveMonitorSchema,
+      acceptMonitorSchema,
       captureBaseline,
       acceptSchemaChanges,
       acknowledgeIncident,
@@ -1337,11 +1434,13 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       deleteAccount,
     }),
     [
+      acceptMonitorSchema,
       acceptSchemaChanges,
       acknowledgeIncident,
       addChannel,
       auth.isLoading,
       captureBaseline,
+      captureMonitorSchema,
       channels,
       channelsError,
       channelsLoading,
@@ -1355,6 +1454,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       fetchIncidentsPage,
       fetchMonitorChecks,
       fetchMonitorDetail,
+      fetchMonitorSchemas,
       fetchMonitorStats,
       fetchMonitorsPage,
       incidents,
@@ -1373,6 +1473,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       revokeOtherSessions,
       revokeSession,
       runTestCheck,
+      saveMonitorSchema,
       sessions,
       sessionsLoading,
       setTheme,

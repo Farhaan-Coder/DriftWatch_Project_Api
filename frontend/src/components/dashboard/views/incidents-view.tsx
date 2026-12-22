@@ -301,6 +301,71 @@ export function IncidentsView() {
                 </h2>
                 <p className="dw-muted mt-1.5 text-[13.5px]">{activeIncident.summary}</p>
 
+                {activeIncident.kind === "schema" &&
+                  activeIncident.diffs &&
+                  activeIncident.diffs.length > 0 && (
+                    <div className="dw-well mt-4 divide-y divide-[var(--cb-line)] overflow-hidden rounded-[14px] shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                      {activeIncident.diffs.map((diff) => {
+                        const badge =
+                          diff.kind === "missing"
+                            ? { sym: "-", text: "Missing", color: "var(--cb-down)" }
+                            : diff.kind === "added"
+                              ? { sym: "+", text: "Added", color: "var(--cb-up)" }
+                              : { sym: "~", text: "Type changed", color: "var(--cb-warn)" };
+
+                        return (
+                          <div
+                            key={diff.id}
+                            className="flex items-center justify-between gap-3 px-4 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className="w-4 shrink-0 text-center font-mono text-[13px] font-bold"
+                                style={{ color: badge.color }}
+                              >
+                                {badge.sym}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="truncate font-mono text-[12.5px] font-semibold">
+                                  {diff.path}
+                                </p>
+                                <p className="dw-faint font-mono text-[11px]">
+                                  {diff.beforeType && diff.afterType
+                                    ? `${diff.beforeType} → ${diff.afterType}`
+                                    : diff.summary}
+                                </p>
+                              </div>
+                            </div>
+                            <span
+                              className="shrink-0 text-[11.5px] font-semibold"
+                              style={{ color: badge.color }}
+                            >
+                              {badge.text}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {activeIncident.kind === "latency" && activeIncident.latencyDetails && (
+                  <div className="dw-well mt-4 flex flex-wrap gap-4 rounded-[14px] px-4 py-3 font-mono text-[12px] shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                    {activeIncident.latencyDetails.latencyMs != null && (
+                      <span>Observed: {activeIncident.latencyDetails.latencyMs} ms</span>
+                    )}
+                    {activeIncident.latencyDetails.thresholdMs != null && (
+                      <span>Threshold: {activeIncident.latencyDetails.thresholdMs} ms</span>
+                    )}
+                    {activeIncident.latencyDetails.medianMs != null && (
+                      <span>
+                        3x median baseline: {activeIncident.latencyDetails.medianMs * 3} ms (median{" "}
+                        {activeIncident.latencyDetails.medianMs} ms across{" "}
+                        {activeIncident.latencyDetails.baselineSamples ?? 0} samples)
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {activeIncident.state !== "resolved" && (
                   <div className="mt-5 flex flex-wrap items-center gap-2.5">
                     {activeIncident.state === "open" ? (

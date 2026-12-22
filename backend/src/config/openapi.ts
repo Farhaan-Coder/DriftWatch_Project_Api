@@ -129,7 +129,43 @@ export const openApiSpec = {
           responseBytes: { type: "integer", nullable: true },
           failureSample: { type: "object", nullable: true },
           schemaVersionId: { type: "string", nullable: true },
+          schemaDiff: {
+            type: "object",
+            nullable: true,
+            properties: {
+              schemaVersionId: { type: "string" },
+              version: { type: "integer" },
+              diffs: { type: "array", items: { $ref: "#/components/schemas/SchemaDiffEntry" } },
+              totalDiffs: { type: "integer" },
+            },
+          },
+          latencyAnomaly: { type: "boolean" },
+          schemaDrift: { type: "boolean" },
         },
+      },
+      SchemaDiffEntry: {
+        type: "object",
+        properties: {
+          path: { type: "string", example: "$.user.id" },
+          kind: { type: "string", enum: ["missing", "added", "type_changed"] },
+          summary: { type: "string", example: "Type changed from integer to string" },
+          beforeType: { type: "string", example: "integer" },
+          afterType: { type: "string", example: "string" },
+        },
+        required: ["path", "kind", "summary"],
+      },
+      SchemaVersion: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          monitorId: { type: "string" },
+          version: { type: "integer", example: 1 },
+          schema: { type: "object" },
+          baselineSample: { type: "object", nullable: true },
+          isActive: { type: "boolean", example: true },
+          createdAt: { type: "string", format: "date-time" },
+        },
+        required: ["id", "monitorId", "version", "schema", "isActive", "createdAt"],
       },
       Incident: {
         type: "object",
@@ -700,6 +736,89 @@ export const openApiSpec = {
           "400": { description: "Invalid range query parameter", content: { "application/json": { schema: errorResponse } } },
           "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
           "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/{id}/schemas": {
+      get: {
+        tags: ["Schemas"],
+        summary: "List all JSON Schema baseline versions for an owned monitor (newest first)",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Schema versions ordered descending by version",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    success: { type: "boolean", example: true },
+                    data: { type: "array", items: { $ref: "#/components/schemas/SchemaVersion" } },
+                  },
+                },
+              },
+            },
+          },
+          "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+      post: {
+        tags: ["Schemas"],
+        summary: "Capture live baseline, save an edited schema, or accept latest drift as a new version",
+        description:
+          "Actions: 'capture' (SSRF-guarded live fetch + inference, rate-limited), 'save' (strict Ajv + ReDoS/depth/size/$ref hardening), or 'accept' (promotes latest drifted sample to a new active version and resolves any open SCHEMA incident).",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                oneOf: [
+                  {
+                    type: "object",
+                    required: ["action"],
+                    properties: { action: { type: "string", enum: ["capture"] } },
+                  },
+                  {
+                    type: "object",
+                    required: ["action", "schema"],
+                    properties: {
+                      action: { type: "string", enum: ["save"] },
+                      schema: { type: "object" },
+                    },
+                  },
+                  {
+                    type: "object",
+                    required: ["action"],
+                    properties: { action: { type: "string", enum: ["accept"] } },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        responses: {
+          "201": {
+            description: "New active schema version created",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    success: { type: "boolean", example: true },
+                    data: { $ref: "#/components/schemas/SchemaVersion" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Validation, SSRF, or unsafe schema error", content: { "application/json": { schema: errorResponse } } },
+          "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+          "429": { description: "Rate limit exceeded (capture)", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },

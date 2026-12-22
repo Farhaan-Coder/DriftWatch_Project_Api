@@ -22,6 +22,23 @@ export interface SchemaFieldDiff {
   accepted?: boolean;
 }
 
+export interface SchemaDiffSummary {
+  schemaVersionId: string;
+  version: number;
+  diffs: SchemaFieldDiff[];
+  totalDiffs: number;
+}
+
+export interface SchemaVersionRecord {
+  id: string;
+  monitorId: string;
+  version: number;
+  schema: Record<string, unknown>;
+  baselineSample: unknown;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export interface CheckRecord {
   id: string;
   timestampUtc: string;
@@ -30,6 +47,16 @@ export interface CheckRecord {
   latencyMs: number | null;
   message: string;
   schemaVersion: number;
+  schemaVersionId?: string | null;
+  schemaDiff?: SchemaDiffSummary | null;
+  latencyAnomaly?: boolean;
+  schemaDrift?: boolean;
+  failureSample?: {
+    errorType?: string;
+    message?: string;
+    bodyPreview?: unknown;
+    truncated?: boolean;
+  } | null;
 }
 
 export interface LatencySeriesPoint {
@@ -123,6 +150,13 @@ export interface Incident {
   timeUtc: string;
   startedAgo: string;
   summary: string;
+  diffs?: SchemaFieldDiff[];
+  latencyDetails?: {
+    latencyMs?: number | null;
+    thresholdMs?: number | null;
+    medianMs?: number | null;
+    baselineSamples?: number | null;
+  };
   timeline: IncidentTimelineEntry[];
 }
 
