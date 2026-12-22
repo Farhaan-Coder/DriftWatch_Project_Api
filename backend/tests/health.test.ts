@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
@@ -14,7 +15,7 @@ const testEnv = parseEnv({
   REDIS_URL: "redis://localhost:6379",
   JWT_ACCESS_SECRET: "a".repeat(32),
   JWT_REFRESH_SECRET: "b".repeat(32),
-  ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  ENCRYPTION_KEY: crypto.randomBytes(32).toString("hex"),
   CLIENT_URL: "http://localhost:3000",
   CORS_ORIGINS: "http://localhost:3000",
 });
