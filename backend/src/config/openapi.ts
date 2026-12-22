@@ -277,11 +277,37 @@ export const openApiSpec = {
     "/ready": {
       get: {
         tags: ["System"],
-        summary: "Readiness probe (PostgreSQL & Redis)",
+        summary: "Readiness probe (PostgreSQL, Redis & Worker Heartbeat)",
         servers: [{ url: "/" }],
         responses: {
-          "200": { description: "Database and Redis are reachable" },
-          "503": { description: "One or more dependencies are unavailable" },
+          "200": {
+            description: "Database, Redis, and worker heartbeat are healthy",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    success: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        status: { type: "string", enum: ["ready", "degraded"] },
+                        dependencies: {
+                          type: "object",
+                          properties: {
+                            postgres: { type: "string", enum: ["up", "down"] },
+                            redis: { type: "string", enum: ["up", "down"] },
+                            worker: { type: "string", enum: ["up", "down"] },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "503": { description: "One or more dependencies (postgres, redis, worker) are unavailable" },
         },
       },
     },
@@ -922,6 +948,7 @@ export const openApiSpec = {
         responses: {
           "201": { description: "Alert channel created" },
           "400": { description: "Validation or SSRF error", content: { "application/json": { schema: errorResponse } } },
+          "429": { description: "Rate limit exceeded", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },
@@ -949,6 +976,33 @@ export const openApiSpec = {
         },
       },
     },
+    "/alert-channels/{id}/verify": {
+      post: {
+        tags: ["Alert Channels"],
+        summary: "Verify an email alert channel via signed token submitted in body",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["token"],
+                properties: {
+                  token: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Email channel verified" },
+          "400": { description: "Invalid or expired verification token", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Alert channel not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
     "/alert-channels/{id}/resend-verification": {
       post: {
         tags: ["Alert Channels"],
@@ -958,6 +1012,7 @@ export const openApiSpec = {
         responses: {
           "200": { description: "Verification email dispatched" },
           "404": { description: "Alert channel not found", content: { "application/json": { schema: errorResponse } } },
+          "429": { description: "Rate limit exceeded", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },

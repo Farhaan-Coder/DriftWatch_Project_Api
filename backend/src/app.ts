@@ -8,7 +8,8 @@ import type { PrismaClient } from "@prisma/client";
 import { checkDbHealth, getPrisma } from "./config/db";
 import { getCorsOrigins, getEnv, type Env } from "./config/env";
 import { openApiSpec } from "./config/openapi";
-import { checkRedisHealth } from "./config/redis";
+import { checkRedisHealth, checkWorkerHealth } from "./config/redis";
+import { attachSentryExpressErrorHandler } from "./config/sentry";
 import { errorHandler } from "./middleware/errorHandler";
 import { createRequireAuth } from "./middleware/requireAuth";
 import { createAuthController } from "./modules/auth/auth.controller";
@@ -52,12 +53,14 @@ import { sendSuccess } from "./utils/response";
 export interface AppDependencies {
   checkDb?: () => Promise<boolean>;
   checkRedis?: () => Promise<boolean>;
+  checkWorker?: () => Promise<boolean>;
   env?: Env;
   prisma?: PrismaClient;
   githubOAuthClient?: GitHubOAuthClient;
   googleOAuthClient?: GoogleOAuthClient;
   authRateLimitMax?: number;
   testRateLimitMax?: number;
+  alertChannelRateLimitMax?: number;
   checkScheduler?: CheckScheduler;
   safeFetchFn?: typeof safeFetch;
   emailSender?: EmailSender;
@@ -68,6 +71,7 @@ export function createApp(deps: AppDependencies = {}): Express {
   const env = deps.env ?? getEnv();
   const checkDb = deps.checkDb ?? checkDbHealth;
   const checkRedis = deps.checkRedis ?? checkRedisHealth;
+  const checkWorker = deps.checkWorker ?? checkWorkerHealth;
   const requireAuthMiddleware = createRequireAuth(env.JWT_ACCESS_SECRET);
 
   const resolvePrisma = (): PrismaClient => deps.prisma ?? getPrisma();
@@ -189,8 +193,12 @@ export function createApp(deps: AppDependencies = {}): Express {
   });
 
   app.get("/ready", async (_req, res) => {
-    const [postgres, redis] = await Promise.all([checkDb(), checkRedis()]);
-    const healthy = postgres && redis;
+    const [postgres, redis, worker] = await Promise.all([
+      checkDb(),
+      checkRedis(),
+      checkWorker(),
+    ]);
+    const healthy = postgres && redis && worker;
 
     res.status(healthy ? 200 : 503).json({
       success: healthy,
@@ -199,6 +207,7 @@ export function createApp(deps: AppDependencies = {}): Express {
         dependencies: {
           postgres: postgres ? "up" : "down",
           redis: redis ? "up" : "down",
+          worker: worker ? "up" : "down",
         },
       },
     });
@@ -228,7 +237,11 @@ export function createApp(deps: AppDependencies = {}): Express {
   v1.use("/incidents", createIncidentsRouter(incidentsController, requireAuthMiddleware));
   v1.use(
     "/alert-channels",
-    createAlertChannelsRouter(alertChannelsController, requireAuthMiddleware),
+    createAlertChannelsRouter(
+      alertChannelsController,
+      requireAuthMiddleware,
+      deps.alertChannelRateLimitMax,
+    ),
   );
   v1.use("/dashboard", createDashboardRouter(dashboardController, requireAuthMiddleware));
 
@@ -238,6 +251,7 @@ export function createApp(deps: AppDependencies = {}): Express {
     next(new AppError(404, "NOT_FOUND", "Route not found"));
   });
 
+  attachSentryExpressErrorHandler(app, env);
   app.use(errorHandler);
 
   return app;

@@ -10,8 +10,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useRouter } from "next/navigation";
-import { useAuth } from "@/auth/AuthProvider";
+import { usePathname, useRouter } from "next/navigation";
+import { isProtectedRoute, useAuth } from "@/auth/AuthProvider";
 import { apiFetch, apiFetchWithMeta, ApiError, type PaginationMeta } from "@/lib/api";
 import type {
   ActiveSession,
@@ -560,7 +560,10 @@ const DriftWatchContext = createContext<DriftWatchContextValue | null>(null);
 
 export function DriftWatchProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname();
   const auth = useAuth();
+  const canFetchDashboard =
+    auth.isAuthenticated && !auth.isLoading && isProtectedRoute(pathname);
   const [theme, setThemeState] = useState<ThemeMode>("light");
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
   const [dashboardSummaryLoading, setDashboardSummaryLoading] = useState(false);
@@ -611,7 +614,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshSessions = useCallback(async () => {
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       setSessions([]);
       return;
     }
@@ -624,11 +627,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     } finally {
       setSessionsLoading(false);
     }
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   useEffect(() => {
     let active = true;
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       const raf = requestAnimationFrame(() => {
         if (active) setSessions([]);
       });
@@ -656,10 +659,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       active = false;
       cancelAnimationFrame(raf);
     };
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   const refreshDashboardSummary = useCallback(async () => {
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       setDashboardSummary(null);
       setDashboardSummaryError(null);
       return;
@@ -676,11 +679,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     } finally {
       setDashboardSummaryLoading(false);
     }
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   useEffect(() => {
     let active = true;
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       const raf = requestAnimationFrame(() => {
         if (active) {
           setDashboardSummary(null);
@@ -731,10 +734,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       cancelAnimationFrame(raf);
       window.clearInterval(intervalId);
     };
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   const refreshMonitors = useCallback(async () => {
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       setMonitors([]);
       setMonitorsError(null);
       return;
@@ -753,11 +756,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     } finally {
       setMonitorsLoading(false);
     }
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   useEffect(() => {
     let active = true;
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       const raf = requestAnimationFrame(() => {
         if (active) {
           setMonitors([]);
@@ -813,10 +816,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       cancelAnimationFrame(raf);
       window.clearInterval(intervalId);
     };
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   const refreshIncidents = useCallback(async () => {
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       setIncidents([]);
       setIncidentsError(null);
       return;
@@ -831,10 +834,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     } finally {
       setIncidentsLoading(false);
     }
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   const refreshChannels = useCallback(async () => {
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       setChannels([]);
       setChannelsError(null);
       return;
@@ -849,11 +852,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     } finally {
       setChannelsLoading(false);
     }
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   useEffect(() => {
     let active = true;
-    if (!auth.isAuthenticated) {
+    if (!canFetchDashboard) {
       const raf = requestAnimationFrame(() => {
         if (active) {
           setIncidents([]);
@@ -922,7 +925,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       cancelAnimationFrame(raf);
       window.clearInterval(intervalId);
     };
-  }, [auth.isAuthenticated]);
+  }, [canFetchDashboard]);
 
   const toast = useCallback((text: string, tone: ToastNotice["tone"] = "neutral") => {
     const id = ++toastSeq.current;

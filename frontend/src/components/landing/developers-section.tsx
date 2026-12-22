@@ -30,13 +30,23 @@ const codeExamples = [
   {
     label: "Alert",
     code: `{
-  "event": "incident.opened",
-  "type": "schema",
-  "monitor": "Orders API",
-  "changes": {
-    "missing": ["email"],
-    "added": ["contactEmail"],
-    "typeChanged": []
+  "event": "OPENED",
+  "incident": {
+    "id": "inc_01J9...",
+    "type": "SCHEMA",
+    "startedAt": "2026-12-22T14:30:00.000Z",
+    "resolvedAt": null,
+    "details": {
+      "diffs": [
+        { "path": "$.user.id", "kind": "type_changed" },
+        { "path": "$.extraField", "kind": "added" }
+      ]
+    }
+  },
+  "monitor": {
+    "id": "mon_01J9...",
+    "name": "Orders API",
+    "url": "https://api.example.com/orders"
   }
 }`,
   },

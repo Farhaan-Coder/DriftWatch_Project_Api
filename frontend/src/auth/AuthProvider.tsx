@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { usePathname } from "next/navigation";
 import { clearAccessToken, setAccessToken } from "@/auth/tokenStore";
 import {
   apiFetch,
@@ -17,6 +18,15 @@ import {
   type AuthUser,
   type RefreshResponseData,
 } from "@/lib/api";
+
+const PROTECTED_ROUTE_PREFIXES = ["/dashboard", "/monitors", "/incidents", "/settings"];
+
+export function isProtectedRoute(pathname: string | null): boolean {
+  if (!pathname) return false;
+  return PROTECTED_ROUTE_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -32,11 +42,14 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const isProtected = isProtectedRoute(pathname);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [hasCheckedSession, setHasCheckedSession] = useState(false);
 
   const clearSession = useCallback(() => {
     clearAccessToken();
+    setHasCheckedSession(true);
     setUser(null);
   }, []);
 
@@ -47,6 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
     const data = await refreshAccessToken();
+    setHasCheckedSession(true);
     if (!data) {
       setUser(null);
       return null;
@@ -56,6 +70,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!isProtected || user || hasCheckedSession) {
+      return;
+    }
+
     let active = true;
     (async () => {
       try {
@@ -65,7 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         if (active) {
-          setIsLoading(false);
+          setHasCheckedSession(true);
         }
       }
     })();
@@ -73,7 +91,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [hasCheckedSession, isProtected, user]);
 
   const login = useCallback(async (email: string, password: string): Promise<AuthUser> => {
     const data = await apiFetch<RefreshResponseData>("/api/v1/auth/login", {
@@ -82,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       skipAuthRefresh: true,
     });
     setAccessToken(data.accessToken);
+    setHasCheckedSession(true);
     setUser(data.user);
     return data.user;
   }, []);
@@ -94,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         skipAuthRefresh: true,
       });
       setAccessToken(data.accessToken);
+      setHasCheckedSession(true);
       setUser(data.user);
       return data.user;
     },
@@ -112,6 +132,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearSession();
     }
   }, [clearSession]);
+
+  const isLoading = isProtected && !user && !hasCheckedSession;
 
   const value = useMemo<AuthContextValue>(
     () => ({

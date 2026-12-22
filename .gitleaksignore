@@ -1,0 +1,5 @@
+# Historical dummy ENCRYPTION_KEY fixtures from early test commits (already replaced with runtime values in HEAD)
+6febe3848511d4e87e78083bd107754edc5d24bc:backend/tests/env.test.ts:generic-api-key:11
+6febe3848511d4e87e78083bd107754edc5d24bc:backend/tests/health.test.ts:generic-api-key:17
+9d27468c222ec01239430683063c57f9bd82c7a8:backend/tests/auth.test.ts:generic-api-key:213
+9d27468c222ec01239430683063c57f9bd82c7a8:backend/tests/auth.test.ts:generic-api-key:449

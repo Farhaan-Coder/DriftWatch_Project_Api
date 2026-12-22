@@ -62,7 +62,7 @@ export function createAlertChannelsController(
       try {
         const { token } = (res.locals.validated as { query: VerifyChannelQuery }).query;
         const channel = await alertChannelsService.verifyChannelToken(token);
-        if (req.accepts("html") && !req.accepts("json")) {
+        if (req.accepts(["json", "html"]) === "html") {
           res.redirect(302, `${env.CLIENT_URL}/settings?channel_verified=1`);
           return;
         }

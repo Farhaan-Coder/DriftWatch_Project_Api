@@ -869,7 +869,7 @@ function MonitorFormInner({
                   >
                     {testResult.message}
                   </span>
-                  <span className="dw-faint">{testResult.timestampUtc} UTC</span>
+                  <span className="dw-faint">{testResult.timestampUtc}</span>
                 </div>
               ) : (
                 <span className="dw-faint">&lt;/&gt; No test result yet.</span>

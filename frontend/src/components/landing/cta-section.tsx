@@ -80,7 +80,7 @@ export function CtaSection() {
                     variant="outline"
                     className="h-14 px-8 text-base rounded-full border-foreground/20 hover:bg-foreground/5"
                   >
-                    <a href="#">View on GitHub</a>
+                    <a href="#developers">Explore API docs</a>
                   </Button>
                 </div>
               </div>

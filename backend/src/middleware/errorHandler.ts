@@ -1,10 +1,11 @@
 import type { NextFunction, Request, Response } from "express";
 import { ZodError } from "zod";
 import { AppError } from "../utils/errors";
+import { logError } from "../utils/logger";
 
 export function errorHandler(
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
@@ -48,9 +49,24 @@ export function errorHandler(
     return;
   }
 
-  const isProd = process.env.NODE_ENV === "production";
-  if (!isProd && err instanceof Error) {
-    console.error("[errorHandler]", err.message);
+  if (err instanceof Error && "type" in err && (err as { type?: string }).type === "entity.too.large") {
+    res.status(413).json({
+      success: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: "Request body exceeds maximum allowed size",
+      },
+    });
+    return;
+  }
+
+  if (err instanceof Error) {
+    logError("driftwatch-api", "Unhandled request error", {
+      method: req.method,
+      path: req.path,
+      errorName: err.name,
+      errorMessage: err.message,
+    });
   }
 
   res.status(500).json({

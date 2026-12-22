@@ -8,7 +8,7 @@ const footerLinks = {
     { name: "Features", href: "#features" },
     { name: "How it works", href: "#how-it-works" },
     { name: "API docs", href: "#developers" },
-    { name: "GitHub", href: "#" },
+    { name: "Sign in", href: "/login" },
   ],
 };
 

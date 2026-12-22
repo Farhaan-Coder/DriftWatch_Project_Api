@@ -35,30 +35,57 @@ describe("API foundation endpoints", () => {
     expect(res.body.data.service).toBe("driftwatch-api");
   });
 
-  it("GET /ready returns 200 when postgres and redis are up", async () => {
+  it("GET /ready returns 200 when postgres, redis, and worker are up", async () => {
     const app = createApp({
       env: testEnv,
       checkDb: async () => true,
       checkRedis: async () => true,
+      checkWorker: async () => true,
     });
 
     const res = await request(app).get("/ready");
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.dependencies).toEqual({ postgres: "up", redis: "up" });
+    expect(res.body.data.dependencies).toEqual({
+      postgres: "up",
+      redis: "up",
+      worker: "up",
+    });
   });
 
-  it("GET /ready returns 503 when a dependency is down", async () => {
-    const app = createApp({
+  it("GET /ready returns 503 when redis or worker is down", async () => {
+    const appRedisDown = createApp({
       env: testEnv,
       checkDb: async () => true,
       checkRedis: async () => false,
+      checkWorker: async () => true,
     });
 
-    const res = await request(app).get("/ready");
-    expect(res.status).toBe(503);
-    expect(res.body.success).toBe(false);
-    expect(res.body.data.dependencies).toEqual({ postgres: "up", redis: "down" });
+    const resRedis = await request(appRedisDown).get("/ready");
+    expect(resRedis.status).toBe(503);
+    expect(resRedis.body.success).toBe(false);
+    expect(resRedis.body.data.dependencies).toEqual({
+      postgres: "up",
+      redis: "down",
+      worker: "up",
+    });
+
+    const appWorkerDown = createApp({
+      env: testEnv,
+      checkDb: async () => true,
+      checkRedis: async () => true,
+      checkWorker: async () => false,
+    });
+
+    const resWorker = await request(appWorkerDown).get("/ready");
+    expect(resWorker.status).toBe(503);
+    expect(resWorker.body.success).toBe(false);
+    expect(resWorker.body.data.status).toBe("degraded");
+    expect(resWorker.body.data.dependencies).toEqual({
+      postgres: "up",
+      redis: "up",
+      worker: "down",
+    });
   });
 
   it("returns standard 401 and 404 JSON error shapes", async () => {

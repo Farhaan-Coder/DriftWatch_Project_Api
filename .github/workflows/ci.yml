@@ -61,19 +61,17 @@ jobs:
         run: docker build -t driftwatch-api:ci ./backend
       - name: Build frontend Docker image
         run: docker build -t driftwatch-web:ci ./frontend
-      - name: Trivy scan backend image
+      - name: Trivy scan backend image (HIGH, CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: driftwatch-api:ci
           format: table
           exit-code: "1"
-          ignore-unfixed: true
           severity: HIGH,CRITICAL
-      - name: Trivy scan frontend image
+      - name: Trivy scan frontend image (HIGH, CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: driftwatch-web:ci
           format: table
           exit-code: "1"
-          ignore-unfixed: true
           severity: HIGH,CRITICAL

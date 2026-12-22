@@ -1,0 +1,407 @@
+{
+  "info": {
+    "name": "DriftWatch API v1",
+    "description": "End-to-end collection covering Authentication, Users, Monitors, Checks & Stats, Schemas, Incidents, Alert Channels, Dashboard Summary, and Health probes.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "System",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "Readiness Check (PostgreSQL, Redis & Worker)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/ready"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body?.data?.accessToken) pm.environment.set('accessToken', body.data.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Alex Rivera\",\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/register"
+          }
+        },
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body?.data?.accessToken) pm.environment.set('accessToken', body.data.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Refresh Access Token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body?.data?.accessToken) pm.environment.set('accessToken', body.data.accessToken);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/refresh"
+          }
+        },
+        {
+          "name": "Auth Providers",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/auth/providers"
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/logout"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Dashboard",
+      "item": [
+        {
+          "name": "Get Dashboard Summary",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/dashboard/summary"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Monitors & Checks",
+      "item": [
+        {
+          "name": "Create Monitor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body?.data?.id) pm.environment.set('monitorId', body.data.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Production API Health\",\n  \"url\": \"{{monitorTargetUrl}}\",\n  \"method\": \"GET\",\n  \"expectedStatuses\": [200],\n  \"intervalSeconds\": 60,\n  \"timeoutMs\": 5000,\n  \"latencyThresholdMs\": 1000,\n  \"failureThreshold\": 3\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/monitors"
+          }
+        },
+        {
+          "name": "List Monitors",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/monitors?page=1&limit=20"
+          }
+        },
+        {
+          "name": "Get Monitor",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}"
+          }
+        },
+        {
+          "name": "Test Monitor Now (No History)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"{{monitorTargetUrl}}\",\n  \"method\": \"GET\",\n  \"expectedStatuses\": [200],\n  \"timeoutMs\": 5000\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/monitors/test"
+          }
+        },
+        {
+          "name": "Update Monitor",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"intervalSeconds\": 300\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}"
+          }
+        },
+        {
+          "name": "Pause Monitor",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/pause"
+          }
+        },
+        {
+          "name": "Resume Monitor",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/resume"
+          }
+        },
+        {
+          "name": "List Monitor Checks (Paginated)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/checks?page=1&limit=10"
+          }
+        },
+        {
+          "name": "Get Monitor Stats (24h | 7d | 30d)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/stats?range=24h"
+          }
+        },
+        {
+          "name": "Delete Monitor (Soft Delete)",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Schemas",
+      "item": [
+        {
+          "name": "Capture Baseline Schema",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"capture\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/schemas"
+          }
+        },
+        {
+          "name": "List Schema Versions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/schemas"
+          }
+        },
+        {
+          "name": "Save Edited Schema",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"save\",\n  \"schema\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"ok\": { \"type\": \"boolean\" }\n    },\n    \"required\": [\"ok\"],\n    \"additionalProperties\": false\n  }\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/schemas"
+          }
+        },
+        {
+          "name": "Accept Latest Drift",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"accept\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/monitors/{{monitorId}}/schemas"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Incidents",
+      "item": [
+        {
+          "name": "List Incidents",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (Array.isArray(body?.data) && body.data[0]?.id) pm.environment.set('incidentId', body.data[0].id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/incidents?page=1&limit=20&state=active"
+          }
+        },
+        {
+          "name": "Get Incident With Deliveries",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}"
+          }
+        },
+        {
+          "name": "Acknowledge Incident",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/incidents/{{incidentId}}/acknowledge"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Alert Channels",
+      "item": [
+        {
+          "name": "Create Email Alert Channel",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body?.data?.id) pm.environment.set('channelId', body.data.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"EMAIL\",\n  \"target\": \"{{alertEmail}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/alert-channels"
+          }
+        },
+        {
+          "name": "List Alert Channels",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/alert-channels"
+          }
+        },
+        {
+          "name": "Resend Email Verification",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/alert-channels/{{channelId}}/resend-verification"
+          }
+        },
+        {
+          "name": "Delete Alert Channel",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/v1/alert-channels/{{channelId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "Get Profile",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/users/me"
+          }
+        },
+        {
+          "name": "List Sessions",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/users/me/sessions"
+          }
+        },
+        {
+          "name": "Export User Data",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/users/me/export"
+          }
+        }
+      ]
+    }
+  ]
+}

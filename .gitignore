@@ -17,10 +17,13 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (allow .env.example)
+# env files & secrets (allow .env.example)
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
 
 # testing & coverage
 coverage/
