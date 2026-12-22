@@ -1,11 +1,55 @@
-import type { PrismaClient } from "@prisma/client";
+import type { AlertEvent, PrismaClient } from "@prisma/client";
 import type { Queue } from "bullmq";
 
 export const CHECK_JOB_NAME = "run-check";
 export const MONITOR_SCHEDULER_PREFIX = "monitor:";
+export const ALERT_JOB_NAME = "send-alert";
+export const ALERT_MAX_ATTEMPTS = 6; // 1 initial attempt + 5 exponential retries
+export const MAINTENANCE_SCHEDULER_ID = "maintenance:nightly";
+export const MAINTENANCE_JOB_NAME = "nightly-rollup-cleanup";
 
 export interface MonitorCheckJobData {
   monitorId: string;
+}
+
+export interface AlertQueueJobData {
+  incidentId: string;
+  event: AlertEvent;
+}
+
+export async function enqueueAlertJob(
+  alertsQueue: Queue<AlertQueueJobData>,
+  data: AlertQueueJobData,
+): Promise<void> {
+  await alertsQueue.add(ALERT_JOB_NAME, data, {
+    jobId: `${data.incidentId}_${data.event}`,
+    attempts: ALERT_MAX_ATTEMPTS,
+    backoff: {
+      type: "exponential",
+      delay: 2000,
+    },
+    removeOnComplete: 200,
+    removeOnFail: 500,
+  });
+}
+
+export async function ensureMaintenanceScheduler(
+  maintenanceQueue: Queue,
+): Promise<void> {
+  await maintenanceQueue.upsertJobScheduler(
+    MAINTENANCE_SCHEDULER_ID,
+    { every: 24 * 60 * 60 * 1000 },
+    {
+      name: MAINTENANCE_JOB_NAME,
+      data: {},
+      opts: {
+        attempts: 3,
+        backoff: { type: "exponential", delay: 5000 },
+        removeOnComplete: 30,
+        removeOnFail: 50,
+      },
+    },
+  );
 }
 
 export interface CheckScheduler {

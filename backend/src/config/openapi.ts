@@ -131,6 +131,33 @@ export const openApiSpec = {
           schemaVersionId: { type: "string", nullable: true },
         },
       },
+      Incident: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          monitorId: { type: "string" },
+          monitorName: { type: "string" },
+          monitorUrl: { type: "string" },
+          type: { type: "string", enum: ["AVAILABILITY", "LATENCY", "SCHEMA"] },
+          state: { type: "string", enum: ["open", "acknowledged", "resolved"] },
+          startedAt: { type: "string", format: "date-time" },
+          acknowledgedAt: { type: "string", format: "date-time", nullable: true },
+          resolvedAt: { type: "string", format: "date-time", nullable: true },
+          details: { type: "object" },
+        },
+      },
+      AlertChannel: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          type: { type: "string", enum: ["EMAIL", "WEBHOOK"] },
+          target: { type: "string" },
+          verified: { type: "boolean" },
+          verifiedAt: { type: "string", format: "date-time", nullable: true },
+          hasSecret: { type: "boolean" },
+          createdAt: { type: "string", format: "date-time" },
+        },
+      },
     },
   },
   paths: {
@@ -569,6 +596,120 @@ export const openApiSpec = {
         responses: {
           "200": { description: "Paginated check history" },
           "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/incidents": {
+      get: {
+        tags: ["Incidents"],
+        summary: "List incidents for monitors owned by the authenticated user",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "page", in: "query", schema: { type: "integer", default: 1 } },
+          { name: "limit", in: "query", schema: { type: "integer", default: 20 } },
+          { name: "state", in: "query", schema: { type: "string", enum: ["open", "acknowledged", "resolved", "active"] } },
+          { name: "type", in: "query", schema: { type: "string", enum: ["AVAILABILITY", "LATENCY", "SCHEMA"] } },
+          { name: "monitorId", in: "query", schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Paginated incidents list" },
+          "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/incidents/{id}": {
+      get: {
+        tags: ["Incidents"],
+        summary: "Get a single owned incident including AlertDelivery attempts",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Incident with delivery attempts" },
+          "404": { description: "Incident not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/incidents/{id}/acknowledge": {
+      post: {
+        tags: ["Incidents"],
+        summary: "Acknowledge an open owned incident",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Incident acknowledged" },
+          "400": { description: "Already resolved", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Incident not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/alert-channels": {
+      get: {
+        tags: ["Alert Channels"],
+        summary: "List alert channels owned by the authenticated user",
+        security: [{ BearerAuth: [] }],
+        responses: {
+          "200": { description: "Alert channels with masked targets" },
+        },
+      },
+      post: {
+        tags: ["Alert Channels"],
+        summary: "Create an EMAIL (requires verification) or WEBHOOK (HMAC-SHA256) alert channel",
+        security: [{ BearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["type", "target"],
+                properties: {
+                  type: { type: "string", enum: ["EMAIL", "WEBHOOK"] },
+                  target: { type: "string", example: "alerts@example.com" },
+                  secret: { type: "string", minLength: 16, maxLength: 256 },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Alert channel created" },
+          "400": { description: "Validation or SSRF error", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/alert-channels/{id}": {
+      delete: {
+        tags: ["Alert Channels"],
+        summary: "Delete an owned alert channel",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Alert channel deleted" },
+          "404": { description: "Alert channel not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/alert-channels/verify": {
+      get: {
+        tags: ["Alert Channels"],
+        summary: "Verify an email alert channel via signed token link",
+        parameters: [{ name: "token", in: "query", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Email channel verified" },
+          "302": { description: "Redirects to settings on browser click" },
+          "400": { description: "Invalid or expired verification token", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/alert-channels/{id}/resend-verification": {
+      post: {
+        tags: ["Alert Channels"],
+        summary: "Resend verification email for an unverified email alert channel",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Verification email dispatched" },
+          "404": { description: "Alert channel not found", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },

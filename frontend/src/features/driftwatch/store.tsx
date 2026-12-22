@@ -240,163 +240,142 @@ function buildMonitorPayload(input: MonitorFormInput, isUpdate: boolean) {
   };
 }
 
-const INITIAL_INCIDENTS: Incident[] = [
-  {
-    id: "inc-184",
-    code: "INC-0184",
-    title: "Billing API returned 503",
-    monitorId: "billing-api",
-    monitorName: "Billing API",
-    kind: "availability",
-    state: "open",
-    timeUtc: "21 Dec, 12:42",
-    startedAgo: "12:42 UTC",
-    summary: "3 consecutive HTTP 503 responses detected from us-east-1 and eu-west-1.",
-    timeline: [
-      {
-        id: "t-1",
-        timeUtc: "12:43",
-        text: "Alert delivered · Email delivered to oncall@northstar.dev.",
-        actor: "Notifier",
-      },
-      {
-        id: "t-2",
-        timeUtc: "12:42",
-        text: "Incident opened · Failure threshold reached: 3 consecutive checks.",
-        actor: "Worker",
-      },
-      {
-        id: "t-3",
-        timeUtc: "12:32",
-        text: "First failed check · GET /health returned HTTP 503 in us-east-1.",
-        actor: "Probe",
-      },
-    ],
-  },
-  {
-    id: "inc-183",
-    code: "INC-0183",
-    title: "Search p95 exceeded 500 ms",
-    monitorId: "search-api",
-    monitorName: "Search API",
-    kind: "latency",
-    state: "open",
-    timeUtc: "21 Dec, 12:28",
-    startedAgo: "12:28 UTC",
-    summary: "Rolling p95 latency climbed to 765 ms against the 500 ms threshold.",
-    timeline: [
-      {
-        id: "t-4",
-        timeUtc: "12:29",
-        text: "Alert delivered · Slack notification sent to #ops-latency.",
-        actor: "Notifier",
-      },
-      {
-        id: "t-5",
-        timeUtc: "12:28",
-        text: "Incident opened · Rolling p95 exceeded 500 ms for 3 consecutive windows.",
-        actor: "Worker",
-      },
-    ],
-  },
-  {
-    id: "inc-182",
-    code: "INC-0182",
-    title: "Checkout response fields changed",
-    monitorId: "checkout-api",
-    monitorName: "Checkout API",
-    kind: "schema",
-    state: "open",
-    timeUtc: "21 Dec, 11:54",
-    startedAgo: "11:54 UTC",
-    summary: "3 JSON schema differences detected between Baseline v12 and Latest v13.",
-    timeline: [
-      {
-        id: "t-6",
-        timeUtc: "11:55",
-        text: "Alert delivered · Email sent to oncall@northstar.dev.",
-        actor: "Notifier",
-      },
-      {
-        id: "t-7",
-        timeUtc: "11:54",
-        text: "Schema drift · $.payment.currency missing, $.payment.fee_cents added, $.order.total type changed.",
-        actor: "Diff Engine",
-      },
-    ],
-  },
-  {
-    id: "inc-179",
-    code: "INC-0179",
-    title: "Auth API TLS handshake spike",
-    monitorId: "auth-api",
-    monitorName: "Auth API",
-    kind: "latency",
-    state: "resolved",
-    timeUtc: "20 Dec, 18:10",
-    startedAgo: "Yesterday",
-    summary: "Latency recovered to 82 ms after edge certificate cache warmed.",
-    timeline: [
-      {
-        id: "t-8",
-        timeUtc: "18:24",
-        text: "Incident resolved · 3 healthy checks below 250 ms.",
-        actor: "Worker",
-      },
-      {
-        id: "t-9",
-        timeUtc: "18:10",
-        text: "Incident opened · p95 latency hit 342 ms in eu-west-1.",
-        actor: "Probe",
-      },
-    ],
-  },
-  {
-    id: "inc-176",
-    code: "INC-0176",
-    title: "Inventory Service timeout",
-    monitorId: "inventory-api",
-    monitorName: "Inventory Service",
-    kind: "availability",
-    state: "resolved",
-    timeUtc: "19 Dec, 09:14",
-    startedAgo: "2 days ago",
-    summary: "Upstream read replica failover completed and HTTP 200 restored.",
-    timeline: [
-      {
-        id: "t-10",
-        timeUtc: "09:22",
-        text: "Incident resolved · Endpoint responding in 128 ms.",
-        actor: "Worker",
-      },
-      {
-        id: "t-11",
-        timeUtc: "09:14",
-        text: "Incident opened · Timeout after 10,000 ms across 3 probes.",
-        actor: "Probe",
-      },
-    ],
-  },
-];
+interface BackendDelivery {
+  id: string;
+  channelId: string;
+  channelType: "EMAIL" | "WEBHOOK" | null;
+  event: "OPENED" | "RESOLVED";
+  status: "PENDING" | "SENT" | "FAILED";
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
-const INITIAL_CHANNELS: AlertChannel[] = [
-  {
-    id: "ch-1",
-    kind: "email",
-    label: "On-call email",
-    target: "oncall@northstar.dev",
-    verified: true,
-    lastDelivery: "Test alert delivered today at 09:00 UTC.",
-  },
-  {
-    id: "ch-2",
-    kind: "webhook",
-    label: "Incident webhook",
-    target: "https://hooks.northstar.dev/driftwatch",
-    verified: false,
-    lastDelivery: "Confirm receipt of the verification ping to enable delivery.",
-  },
-];
+interface BackendIncident {
+  id: string;
+  monitorId: string;
+  monitorName: string;
+  monitorUrl: string;
+  type: "AVAILABILITY" | "LATENCY" | "SCHEMA";
+  state: "open" | "acknowledged" | "resolved";
+  startedAt: string;
+  acknowledgedAt: string | null;
+  resolvedAt: string | null;
+  details: Record<string, unknown> | null;
+  deliveries?: BackendDelivery[];
+}
+
+interface BackendAlertChannel {
+  id: string;
+  type: "EMAIL" | "WEBHOOK";
+  target: string;
+  verified: boolean;
+  verifiedAt: string | null;
+  hasSecret: boolean;
+  lastDeliveryStatus: string | null;
+  lastDeliveryAt: string | null;
+  signingSecret?: string;
+}
+
+function formatUtcShort(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toISOString().slice(11, 16);
+}
+
+function formatDateTimeUtc(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.toISOString().slice(5, 10)} ${d.toISOString().slice(11, 16)} UTC`;
+}
+
+function toFrontendIncident(inc: BackendIncident): Incident {
+  const kind = inc.type.toLowerCase() as Incident["kind"];
+  const details = inc.details ?? {};
+  const detailMessage =
+    typeof details.message === "string"
+      ? details.message
+      : `${inc.monitorName} ${kind} incident`;
+
+  const title =
+    kind === "availability"
+      ? `${inc.monitorName} availability failure`
+      : kind === "latency"
+        ? `${inc.monitorName} high latency`
+        : `${inc.monitorName} schema changed`;
+
+  const timeline: Incident["timeline"] = [];
+  if (inc.resolvedAt) {
+    timeline.push({
+      id: `${inc.id}-resolved`,
+      timeUtc: formatUtcShort(inc.resolvedAt),
+      text: "Incident resolved · 2 consecutive healthy checks recorded.",
+      actor: "Worker",
+    });
+  }
+  if (inc.acknowledgedAt) {
+    timeline.push({
+      id: `${inc.id}-ack`,
+      timeUtc: formatUtcShort(inc.acknowledgedAt),
+      text: "Incident acknowledged · Operator confirmed alert.",
+      actor: "Operator",
+    });
+  }
+  for (const d of inc.deliveries ?? []) {
+    const channelLabel = d.channelType === "EMAIL" ? "Email" : "Webhook";
+    const statusText =
+      d.status === "SENT"
+        ? `${channelLabel} alert delivered (${d.event.toLowerCase()})`
+        : d.status === "FAILED"
+          ? `${channelLabel} delivery failed after ${d.attempts} attempts${d.lastError ? `: ${d.lastError}` : ""}`
+          : `${channelLabel} delivery pending (attempt ${d.attempts})`;
+    timeline.push({
+      id: d.id,
+      timeUtc: formatUtcShort(d.updatedAt || d.createdAt),
+      text: `Alert delivery · ${statusText}`,
+      actor: "Notifier",
+    });
+  }
+  timeline.push({
+    id: `${inc.id}-opened`,
+    timeUtc: formatUtcShort(inc.startedAt),
+    text: `Incident opened · ${detailMessage}`,
+    actor: "Worker",
+  });
+
+  return {
+    id: inc.id,
+    code: `INC-${inc.id.slice(-4).toUpperCase()}`,
+    title,
+    monitorId: inc.monitorId,
+    monitorName: inc.monitorName,
+    kind,
+    state: inc.state,
+    timeUtc: formatDateTimeUtc(inc.startedAt),
+    startedAgo: formatRelativeTime(inc.startedAt),
+    summary: detailMessage,
+    timeline,
+  };
+}
+
+function toFrontendChannel(ch: BackendAlertChannel): AlertChannel {
+  const kind = ch.type === "EMAIL" ? "email" : "webhook";
+  const lastDelivery = ch.lastDeliveryStatus
+    ? `Last delivery ${ch.lastDeliveryStatus.toLowerCase()}${ch.lastDeliveryAt ? ` · ${formatRelativeTime(ch.lastDeliveryAt)}` : ""}`
+    : ch.verified
+      ? "Ready for incident notifications."
+      : "Check your email inbox (or Mailpit) to verify this address.";
+
+  return {
+    id: ch.id,
+    kind,
+    label: kind === "email" ? "Email alert" : "Webhook (HMAC-SHA256)",
+    target: ch.target,
+    verified: ch.verified,
+    lastDelivery,
+  };
+}
 
 interface BackendSessionItem {
   id: string;
@@ -433,6 +412,10 @@ interface DriftWatchContextValue {
   sessionsLoading: boolean;
   monitorsLoading: boolean;
   monitorsError: string | null;
+  incidentsLoading: boolean;
+  incidentsError: string | null;
+  channelsLoading: boolean;
+  channelsError: string | null;
   theme: ThemeMode;
   setTheme: (next: ThemeMode) => void;
   monitors: Monitor[];
@@ -442,6 +425,8 @@ interface DriftWatchContextValue {
   toasts: ToastNotice[];
   toast: (text: string, tone?: ToastNotice["tone"]) => void;
   refreshMonitors: () => Promise<void>;
+  refreshIncidents: () => Promise<void>;
+  refreshChannels: () => Promise<void>;
   fetchMonitorDetail: (id: string) => Promise<Monitor>;
   fetchMonitorChecks: (
     id: string,
@@ -455,11 +440,14 @@ interface DriftWatchContextValue {
   runTestCheck: (input: MonitorFormInput) => Promise<CheckRecord>;
   captureBaseline: (monitorId: string) => void;
   acceptSchemaChanges: (monitorId: string) => void;
-  acknowledgeIncident: (incidentId: string) => void;
-  resolveIncident: (incidentId: string) => void;
-  addChannel: (label: string, target: string, kind: AlertChannel["kind"]) => void;
-  verifyChannel: (id: string) => void;
-  removeChannel: (id: string) => void;
+  acknowledgeIncident: (incidentId: string) => Promise<void>;
+  addChannel: (
+    target: string,
+    kind: "email" | "webhook",
+    secret?: string,
+  ) => Promise<{ signingSecret?: string }>;
+  resendChannelVerification: (id: string) => Promise<void>;
+  removeChannel: (id: string) => Promise<void>;
   revokeSession: (id: string) => Promise<void>;
   revokeOtherSessions: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -477,8 +465,12 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [monitorsLoading, setMonitorsLoading] = useState(false);
   const [monitorsError, setMonitorsError] = useState<string | null>(null);
-  const [incidents, setIncidents] = useState<Incident[]>(INITIAL_INCIDENTS);
-  const [channels, setChannels] = useState<AlertChannel[]>(INITIAL_CHANNELS);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [incidentsLoading, setIncidentsLoading] = useState(false);
+  const [incidentsError, setIncidentsError] = useState<string | null>(null);
+  const [channels, setChannels] = useState<AlertChannel[]>([]);
+  const [channelsLoading, setChannelsLoading] = useState(false);
+  const [channelsError, setChannelsError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -635,6 +627,115 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {
           // keep last state on background poll errors
+        });
+    }, 30_000);
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
+    };
+  }, [auth.isAuthenticated]);
+
+  const refreshIncidents = useCallback(async () => {
+    if (!auth.isAuthenticated) {
+      setIncidents([]);
+      setIncidentsError(null);
+      return;
+    }
+    setIncidentsLoading(true);
+    setIncidentsError(null);
+    try {
+      const list = await apiFetch<BackendIncident[]>("/api/v1/incidents?limit=50");
+      setIncidents(list.map(toFrontendIncident));
+    } catch (err) {
+      setIncidentsError(err instanceof ApiError ? err.message : "Failed to load incidents");
+    } finally {
+      setIncidentsLoading(false);
+    }
+  }, [auth.isAuthenticated]);
+
+  const refreshChannels = useCallback(async () => {
+    if (!auth.isAuthenticated) {
+      setChannels([]);
+      setChannelsError(null);
+      return;
+    }
+    setChannelsLoading(true);
+    setChannelsError(null);
+    try {
+      const list = await apiFetch<BackendAlertChannel[]>("/api/v1/alert-channels");
+      setChannels(list.map(toFrontendChannel));
+    } catch (err) {
+      setChannelsError(err instanceof ApiError ? err.message : "Failed to load alert channels");
+    } finally {
+      setChannelsLoading(false);
+    }
+  }, [auth.isAuthenticated]);
+
+  useEffect(() => {
+    let active = true;
+    if (!auth.isAuthenticated) {
+      const raf = requestAnimationFrame(() => {
+        if (active) {
+          setIncidents([]);
+          setIncidentsError(null);
+          setIncidentsLoading(false);
+          setChannels([]);
+          setChannelsError(null);
+          setChannelsLoading(false);
+        }
+      });
+      return () => {
+        active = false;
+        cancelAnimationFrame(raf);
+      };
+    }
+
+    const raf = requestAnimationFrame(() => {
+      if (active) {
+        setIncidentsLoading(true);
+        setIncidentsError(null);
+        setChannelsLoading(true);
+        setChannelsError(null);
+      }
+    });
+
+    apiFetch<BackendIncident[]>("/api/v1/incidents?limit=50")
+      .then((list) => {
+        if (active) setIncidents(list.map(toFrontendIncident));
+      })
+      .catch((err) => {
+        if (active) {
+          setIncidentsError(err instanceof ApiError ? err.message : "Failed to load incidents");
+        }
+      })
+      .finally(() => {
+        if (active) setIncidentsLoading(false);
+      });
+
+    apiFetch<BackendAlertChannel[]>("/api/v1/alert-channels")
+      .then((list) => {
+        if (active) setChannels(list.map(toFrontendChannel));
+      })
+      .catch((err) => {
+        if (active) {
+          setChannelsError(
+            err instanceof ApiError ? err.message : "Failed to load alert channels",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setChannelsLoading(false);
+      });
+
+    const intervalId = window.setInterval(() => {
+      void apiFetch<BackendIncident[]>("/api/v1/incidents?limit=50")
+        .then((list) => {
+          if (active) setIncidents(list.map(toFrontendIncident));
+        })
+        .catch(() => {
+          // preserve current incidents on background poll errors
         });
     }, 30_000);
 
@@ -843,132 +944,76 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
   );
 
   const acknowledgeIncident = useCallback(
-    (incidentId: string) => {
-      setIncidents((prev) =>
-        prev.map((inc) =>
-          inc.id === incidentId
-            ? {
-                ...inc,
-                state: "acknowledged",
-                timeline: [
-                  {
-                    id: `t-${Date.now()}`,
-                    timeUtc: new Date().toISOString().slice(11, 16),
-                    text: `Incident acknowledged by ${user?.name ?? "Maya Chen"}.`,
-                    actor: user?.name ?? "Operator",
-                  },
-                  ...inc.timeline,
-                ],
-              }
-            : inc
-        )
-      );
-      toast("Incident acknowledged", "success");
-    },
-    [toast, user?.name]
-  );
-
-  const resolveIncident = useCallback(
-    (incidentId: string) => {
-      const target = incidents.find((inc) => inc.id === incidentId);
-      setIncidents((prev) =>
-        prev.map((inc) =>
-          inc.id === incidentId
-            ? {
-                ...inc,
-                state: "resolved",
-                timeline: [
-                  {
-                    id: `t-${Date.now()}`,
-                    timeUtc: new Date().toISOString().slice(11, 16),
-                    text: `Incident marked resolved by ${user?.name ?? "Maya Chen"}.`,
-                    actor: user?.name ?? "Operator",
-                  },
-                  ...inc.timeline,
-                ],
-              }
-            : inc
-        )
-      );
-
-      if (target) {
-        const remainingForMonitor = incidents.filter(
-          (inc) =>
-            inc.id !== incidentId &&
-            inc.monitorId === target.monitorId &&
-            inc.state !== "resolved"
+    async (incidentId: string) => {
+      try {
+        const updated = await apiFetch<BackendIncident>(
+          `/api/v1/incidents/${incidentId}/acknowledge`,
+          { method: "POST" },
         );
-        setMonitors((prev) =>
-          prev.map((m) => {
-            if (m.id !== target.monitorId) return m;
-            const nextSchema =
-              target.kind === "schema"
-                ? { baselineVersion: m.latestVersion, schemaDiffs: [] }
-                : {};
-            if (m.status === "paused") {
-              return { ...m, ...nextSchema };
-            }
-            const nextStatus: MonitorStatus = remainingForMonitor.some(
-              (inc) => inc.kind === "availability"
-            )
-              ? "down"
-              : remainingForMonitor.length > 0
-              ? "degraded"
-              : "up";
-            return {
-              ...m,
-              ...nextSchema,
-              status: nextStatus,
-              latencyMs:
-                nextStatus === "up" && m.latencyMs === null ? m.avgLatencyMs : m.latencyMs,
-              lastCheckAgo: "Just now",
-            };
-          })
-        );
+        const mapped = toFrontendIncident(updated);
+        setIncidents((prev) => prev.map((inc) => (inc.id === incidentId ? mapped : inc)));
+        toast("Incident acknowledged", "success");
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : "Failed to acknowledge incident", "warn");
       }
-      toast("Incident resolved", "success");
-    },
-    [incidents, toast, user?.name]
-  );
-
-  const addChannel = useCallback(
-    (label: string, target: string, kind: AlertChannel["kind"]) => {
-      const next: AlertChannel = {
-        id: `ch-${Date.now()}`,
-        kind,
-        label: label.trim() || (kind === "email" ? "Alert email" : "Webhook endpoint"),
-        target: target.trim(),
-        verified: false,
-        lastDelivery: "Confirm receipt of the verification ping to enable delivery.",
-      };
-      setChannels((prev) => [...prev, next]);
-      toast("Alert channel added — pending verification", "success");
     },
     [toast]
   );
 
-  const verifyChannel = useCallback(
-    (id: string) => {
-      setChannels((prev) =>
-        prev.map((ch) =>
-          ch.id === id
-            ? {
-                ...ch,
-                verified: true,
-                lastDelivery: "Verification ping delivered just now.",
-              }
-            : ch
-        )
+  const addChannel = useCallback(
+    async (
+      target: string,
+      kind: "email" | "webhook",
+      secret?: string,
+    ): Promise<{ signingSecret?: string }> => {
+      const created = await apiFetch<BackendAlertChannel>("/api/v1/alert-channels", {
+        method: "POST",
+        body: JSON.stringify({
+          type: kind === "email" ? "EMAIL" : "WEBHOOK",
+          target: target.trim(),
+          ...(kind === "webhook" && secret?.trim() ? { secret: secret.trim() } : {}),
+        }),
+      });
+      setChannels((prev) => [toFrontendChannel(created), ...prev]);
+      toast(
+        kind === "email"
+          ? "Verification email sent — check your inbox to activate"
+          : "Webhook alert channel saved",
+        "success",
       );
-      toast("Alert channel verified", "success");
+      return { signingSecret: created.signingSecret };
+    },
+    [toast]
+  );
+
+  const resendChannelVerification = useCallback(
+    async (id: string) => {
+      try {
+        await apiFetch<{ sent: boolean }>(`/api/v1/alert-channels/${id}/resend-verification`, {
+          method: "POST",
+        });
+        toast("Verification email resent", "success");
+      } catch (err) {
+        toast(
+          err instanceof ApiError ? err.message : "Failed to resend verification email",
+          "warn",
+        );
+      }
     },
     [toast]
   );
 
   const removeChannel = useCallback(
-    (id: string) => {
-      setChannels((prev) => prev.filter((ch) => ch.id !== id));
-      toast("Alert channel removed");
+    async (id: string) => {
+      try {
+        await apiFetch<{ id: string; deleted: boolean }>(`/api/v1/alert-channels/${id}`, {
+          method: "DELETE",
+        });
+        setChannels((prev) => prev.filter((ch) => ch.id !== id));
+        toast("Alert channel removed", "success");
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : "Failed to remove alert channel", "warn");
+      }
     },
     [toast]
   );
@@ -1063,6 +1108,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       sessionsLoading,
       monitorsLoading,
       monitorsError,
+      incidentsLoading,
+      incidentsError,
+      channelsLoading,
+      channelsError,
       theme,
       setTheme,
       monitors,
@@ -1072,6 +1121,8 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       toasts,
       toast,
       refreshMonitors,
+      refreshIncidents,
+      refreshChannels,
       fetchMonitorDetail,
       fetchMonitorChecks,
       toggleMonitorPause,
@@ -1082,9 +1133,8 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       captureBaseline,
       acceptSchemaChanges,
       acknowledgeIncident,
-      resolveIncident,
       addChannel,
-      verifyChannel,
+      resendChannelVerification,
       removeChannel,
       revokeSession,
       revokeOtherSessions,
@@ -1100,6 +1150,8 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       auth.isLoading,
       captureBaseline,
       channels,
+      channelsError,
+      channelsLoading,
       createMonitor,
       deleteAccount,
       deleteMonitor,
@@ -1107,13 +1159,17 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       fetchMonitorChecks,
       fetchMonitorDetail,
       incidents,
+      incidentsError,
+      incidentsLoading,
       monitors,
       monitorsError,
       monitorsLoading,
+      refreshChannels,
+      refreshIncidents,
       refreshMonitors,
       refreshSessions,
       removeChannel,
-      resolveIncident,
+      resendChannelVerification,
       revokeOtherSessions,
       revokeSession,
       runTestCheck,
@@ -1127,7 +1183,6 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       toggleMonitorPause,
       updateMonitor,
       user,
-      verifyChannel,
     ]
   );
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check,
   Clock,
@@ -11,6 +11,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
+import { ApiError } from "@/lib/api";
 import { useDriftWatch } from "@/features/driftwatch/store";
 import { Land, RiseTitle, Segmented } from "../corbel-primitives";
 
@@ -18,21 +19,28 @@ export function SettingsView() {
   const {
     user,
     channels,
+    channelsLoading,
+    channelsError,
+    refreshChannels,
     sessions,
     sessionsLoading,
     addChannel,
-    verifyChannel,
+    resendChannelVerification,
     removeChannel,
     revokeSession,
     revokeOtherSessions,
     exportWorkspaceJson,
     deleteAccount,
+    toast,
   } = useDriftWatch();
 
   const [addingChannel, setAddingChannel] = useState(false);
   const [channelKind, setChannelKind] = useState<"email" | "webhook">("email");
-  const [channelLabel, setChannelLabel] = useState("");
   const [channelTarget, setChannelTarget] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [savingChannel, setSavingChannel] = useState(false);
+  const [channelFormError, setChannelFormError] = useState<string | null>(null);
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmText, setConfirmText] = useState("");
@@ -40,13 +48,41 @@ export function SettingsView() {
 
   const otherSessionCount = sessions.filter((s) => !s.current).length;
 
-  const handleAddChannel = (e: React.FormEvent) => {
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("channel_verified") === "1") {
+        toast("Email alert channel verified", "success");
+        void refreshChannels();
+        params.delete("channel_verified");
+        const nextSearch = params.toString();
+        const nextUrl = nextSearch
+          ? `${window.location.pathname}?${nextSearch}`
+          : window.location.pathname;
+        window.history.replaceState({}, "", nextUrl);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [refreshChannels, toast]);
+
+  const handleAddChannel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!channelTarget.trim()) return;
-    addChannel(channelLabel, channelTarget, channelKind);
-    setChannelLabel("");
-    setChannelTarget("");
-    setAddingChannel(false);
+    setSavingChannel(true);
+    setChannelFormError(null);
+    try {
+      const res = await addChannel(channelTarget, channelKind, webhookSecret);
+      setChannelTarget("");
+      setWebhookSecret("");
+      setAddingChannel(false);
+      if (res.signingSecret) {
+        setRevealedSecret(res.signingSecret);
+      }
+    } catch (err) {
+      setChannelFormError(err instanceof ApiError ? err.message : "Failed to save alert channel");
+    } finally {
+      setSavingChannel(false);
+    }
   };
 
   return (
@@ -91,7 +127,10 @@ export function SettingsView() {
                 <Segmented<"email" | "webhook">
                   label="Channel type"
                   value={channelKind}
-                  onChange={setChannelKind}
+                  onChange={(next) => {
+                    setChannelKind(next);
+                    setChannelFormError(null);
+                  }}
                   small
                   items={[
                     { id: "email", label: "Email" },
@@ -99,13 +138,11 @@ export function SettingsView() {
                   ]}
                 />
               </div>
-              <input
-                type="text"
-                placeholder="Label (e.g. SRE Pager)"
-                value={channelLabel}
-                onChange={(e) => setChannelLabel(e.target.value)}
-                className="dw-input text-[13px]"
-              />
+              {channelFormError && (
+                <p className="text-[12px] font-medium" style={{ color: "var(--cb-down)" }}>
+                  {channelFormError}
+                </p>
+              )}
               <input
                 type={channelKind === "email" ? "email" : "url"}
                 required
@@ -118,72 +155,138 @@ export function SettingsView() {
                 onChange={(e) => setChannelTarget(e.target.value)}
                 className="dw-input font-mono text-[12.5px]"
               />
+              {channelKind === "webhook" && (
+                <input
+                  type="text"
+                  minLength={16}
+                  placeholder="Optional HMAC secret (16+ chars, auto-generated if empty)"
+                  value={webhookSecret}
+                  onChange={(e) => setWebhookSecret(e.target.value)}
+                  className="dw-input font-mono text-[12.5px]"
+                />
+              )}
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setAddingChannel(false)}
+                  onClick={() => {
+                    setAddingChannel(false);
+                    setChannelFormError(null);
+                  }}
                   className="dw-btn dw-btn-ghost dw-btn-sm"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="dw-btn dw-btn-ink dw-btn-sm">
-                  Save channel
+                <button
+                  type="submit"
+                  disabled={savingChannel}
+                  className="dw-btn dw-btn-ink dw-btn-sm"
+                >
+                  {savingChannel ? "Saving…" : "Save channel"}
                 </button>
               </div>
             </form>
           )}
 
-          <div className="space-y-3">
-            {channels.map((ch) => (
-              <div
-                key={ch.id}
-                className="dw-well rounded-[14px] p-4 shadow-[inset_0_0_0_1px_var(--cb-line)]"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 dw-muted">
-                      {ch.kind === "email" ? <Mail size={15} /> : <Link2 size={15} />}
-                    </span>
-                    <div>
-                      <p className="text-[14px] font-semibold">{ch.label}</p>
-                      <p className="dw-muted mt-0.5 font-mono text-[12px]">{ch.target}</p>
-                      {ch.lastDelivery && (
-                        <p className="dw-faint mt-1.5 text-[11.5px]">{ch.lastDelivery}</p>
-                      )}
-                    </div>
-                  </div>
+          {revealedSecret && (
+            <div className="dw-well rounded-[14px] p-4 shadow-[inset_0_0_0_1px_var(--cb-line-2)]">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[13px] font-semibold">Webhook signing secret (shown once)</p>
+                  <p className="dw-muted mt-0.5 text-[12px]">
+                    Verify <span className="font-mono">X-DriftWatch-Signature</span> (HMAC-SHA256
+                    of <span className="font-mono">timestamp.body</span>):
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRevealedSecret(null)}
+                  className="dw-btn dw-btn-ghost dw-btn-sm"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <p className="mt-2 break-all rounded-lg bg-[var(--cb-surface)] px-3 py-2 font-mono text-[12px]">
+                {revealedSecret}
+              </p>
+            </div>
+          )}
 
-                  <div className="flex items-center gap-1.5">
-                    {ch.verified ? (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold"
-                        style={{ color: "var(--cb-up)", background: "var(--cb-up-soft)" }}
-                      >
-                        <Check size={12} /> Verified
+          <div className="space-y-3">
+            {channelsLoading && channels.length === 0 ? (
+              <div className="dw-well rounded-[14px] px-4 py-3.5 text-[13px] dw-muted shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                Loading alert channels...
+              </div>
+            ) : channelsError && channels.length === 0 ? (
+              <div className="dw-well rounded-[14px] p-4 shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                <p className="text-[13px] font-semibold" style={{ color: "var(--cb-down)" }}>
+                  Unable to load alert channels
+                </p>
+                <p className="dw-muted mt-0.5 text-[12px]">{channelsError}</p>
+                <button
+                  type="button"
+                  onClick={() => void refreshChannels()}
+                  className="dw-btn dw-btn-sm mt-2.5"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : channels.length === 0 ? (
+              <div className="dw-well rounded-[14px] px-4 py-3.5 text-[13px] dw-muted shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                No alert channels configured yet. Add an email or webhook channel to receive alerts.
+              </div>
+            ) : (
+              channels.map((ch) => (
+                <div
+                  key={ch.id}
+                  className="dw-well rounded-[14px] p-4 shadow-[inset_0_0_0_1px_var(--cb-line)]"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <span className="mt-0.5 dw-muted">
+                        {ch.kind === "email" ? <Mail size={15} /> : <Link2 size={15} />}
                       </span>
-                    ) : (
+                      <div>
+                        <p className="text-[14px] font-semibold">{ch.label}</p>
+                        <p className="dw-muted mt-0.5 font-mono text-[12px]">{ch.target}</p>
+                        {ch.lastDelivery && (
+                          <p className="dw-faint mt-1.5 text-[11.5px]">{ch.lastDelivery}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {ch.verified ? (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold"
+                          style={{ color: "var(--cb-up)", background: "var(--cb-up-soft)" }}
+                        >
+                          <Check size={12} /> Verified
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void resendChannelVerification(ch.id)}
+                          title="Resend verification email"
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-opacity hover:opacity-85"
+                          style={{ color: "var(--cb-warn)", background: "var(--cb-warn-soft)" }}
+                        >
+                          <Clock size={12} /> Resend verification
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => verifyChannel(ch.id)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold transition-opacity hover:opacity-85"
-                        style={{ color: "var(--cb-warn)", background: "var(--cb-warn-soft)" }}
+                        aria-label={`Remove ${ch.label}`}
+                        onClick={() => void removeChannel(ch.id)}
+                        className="grid h-7 w-7 place-items-center rounded-lg dw-faint hover:bg-[var(--cb-surface-2)] hover:text-[var(--cb-down)]"
                       >
-                        <Clock size={12} /> Pending verification
+                        <Trash2 size={13} />
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      aria-label={`Remove ${ch.label}`}
-                      onClick={() => removeChannel(ch.id)}
-                      className="grid h-7 w-7 place-items-center rounded-lg dw-faint hover:bg-[var(--cb-surface-2)] hover:text-[var(--cb-down)]"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </Land>
 

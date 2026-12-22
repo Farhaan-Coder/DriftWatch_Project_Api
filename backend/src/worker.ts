@@ -1,23 +1,39 @@
-import { Worker, type Job } from "bullmq";
+import { Worker } from "bullmq";
 import { disconnectDb, getPrisma } from "./config/db";
 import { getEnv } from "./config/env";
 import { createRedisConnection, disconnectRedis } from "./config/redis";
+import { processAlertJob } from "./queues/processors/alerts.processor";
 import { processMonitorCheckJob } from "./queues/processors/checks.processor";
-import { closeQueues, getChecksQueue, QueueNames } from "./queues/queues";
-import { createBullMqCheckScheduler, type MonitorCheckJobData } from "./queues/scheduler";
-
-async function handlePlaceholderJob(queueName: string, job: Job): Promise<void> {
-  console.log(`[driftwatch-worker] received job ${job.id ?? "unknown"} on queue=${queueName}`);
-}
+import { runMaintenanceCleanup } from "./queues/processors/maintenance.processor";
+import {
+  closeQueues,
+  getAlertsQueue,
+  getChecksQueue,
+  getMaintenanceQueue,
+  QueueNames,
+} from "./queues/queues";
+import {
+  ALERT_MAX_ATTEMPTS,
+  createBullMqCheckScheduler,
+  enqueueAlertJob,
+  ensureMaintenanceScheduler,
+  type AlertQueueJobData,
+  type MonitorCheckJobData,
+} from "./queues/scheduler";
+import { createSmtpEmailSender } from "./services/email";
 
 async function main(): Promise<void> {
   const env = getEnv();
   const prisma = getPrisma();
   const connection = createRedisConnection(env.REDIS_URL);
   const checksQueue = getChecksQueue();
+  const alertsQueue = getAlertsQueue();
+  const maintenanceQueue = getMaintenanceQueue();
   const scheduler = createBullMqCheckScheduler(checksQueue);
+  const emailSender = createSmtpEmailSender(env);
 
   const reconciled = await scheduler.reconcileActiveMonitors(prisma);
+  await ensureMaintenanceScheduler(maintenanceQueue);
   console.log(
     `[driftwatch-worker] reconciled schedulers upserted=${reconciled.upserted} removed=${reconciled.removed}`,
   );
@@ -27,7 +43,14 @@ async function main(): Promise<void> {
       QueueNames.CHECKS,
       async (job) => {
         await processMonitorCheckJob(
-          { prisma, env, scheduler },
+          {
+            prisma,
+            env,
+            scheduler,
+            enqueueAlert: async (dispatch) => {
+              await enqueueAlertJob(alertsQueue, dispatch);
+            },
+          },
           job.data.monitorId,
         );
       },
@@ -36,14 +59,36 @@ async function main(): Promise<void> {
         concurrency: 25,
       },
     ),
-    new Worker(QueueNames.ALERTS, (job) => handlePlaceholderJob(QueueNames.ALERTS, job), {
-      connection,
-      concurrency: 5,
-    }),
-    new Worker(QueueNames.MAINTENANCE, (job) => handlePlaceholderJob(QueueNames.MAINTENANCE, job), {
-      connection,
-      concurrency: 1,
-    }),
+    new Worker<AlertQueueJobData>(
+      QueueNames.ALERTS,
+      async (job) => {
+        await processAlertJob(
+          { prisma, env, emailSender },
+          job.data,
+          {
+            attemptNumber: job.attemptsMade + 1,
+            maxAttempts: job.opts.attempts ?? ALERT_MAX_ATTEMPTS,
+          },
+        );
+      },
+      {
+        connection,
+        concurrency: 5,
+      },
+    ),
+    new Worker(
+      QueueNames.MAINTENANCE,
+      async () => {
+        const result = await runMaintenanceCleanup(prisma);
+        console.log(
+          `[driftwatch-worker] maintenance rolledUp=${result.rolledUpMonitors} deletedChecks=${result.deletedRawChecks} deletedDailyStats=${result.deletedDailyStats}`,
+        );
+      },
+      {
+        connection,
+        concurrency: 1,
+      },
+    ),
   ];
 
   console.log(`[driftwatch-worker] started (${env.NODE_ENV})`);

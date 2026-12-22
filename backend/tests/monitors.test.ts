@@ -250,6 +250,17 @@ function createInMemoryPrisma() {
         return { ...created };
       },
     },
+    incident: {
+      async findMany() {
+        return [];
+      },
+      async create({ data }: { data: Record<string, unknown> }) {
+        return { id: `inc_${crypto.randomUUID().slice(0, 8)}`, ...data };
+      },
+      async update({ where, data }: { where: { id: string }; data: Record<string, unknown> }) {
+        return { id: where.id, ...data };
+      },
+    },
     async $transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
       return fn(client);
     },

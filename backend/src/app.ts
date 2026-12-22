@@ -26,8 +26,15 @@ import { createUsersService } from "./modules/users/users.service";
 import { createMonitorsController } from "./modules/monitors/monitors.controller";
 import { createMonitorsRouter } from "./modules/monitors/monitors.routes";
 import { createMonitorsService } from "./modules/monitors/monitors.service";
+import { createIncidentsController } from "./modules/incidents/incidents.controller";
+import { createIncidentsRouter } from "./modules/incidents/incidents.routes";
+import { createIncidentsService } from "./modules/incidents/incidents.service";
+import { createAlertChannelsController } from "./modules/alert-channels/alert-channels.controller";
+import { createAlertChannelsRouter } from "./modules/alert-channels/alert-channels.routes";
+import { createAlertChannelsService } from "./modules/alert-channels/alert-channels.service";
 import { getChecksQueue } from "./queues/queues";
 import { createBullMqCheckScheduler, type CheckScheduler } from "./queues/scheduler";
+import { createSmtpEmailSender, type EmailSender } from "./services/email";
 import type { safeFetch } from "./services/ssrfGuard";
 import { AppError } from "./utils/errors";
 import { sendSuccess } from "./utils/response";
@@ -43,6 +50,7 @@ export interface AppDependencies {
   testRateLimitMax?: number;
   checkScheduler?: CheckScheduler;
   safeFetchFn?: typeof safeFetch;
+  emailSender?: EmailSender;
 }
 
 export function createApp(deps: AppDependencies = {}): Express {
@@ -102,6 +110,13 @@ export function createApp(deps: AppDependencies = {}): Express {
     deps.safeFetchFn,
   );
   const monitorsController = createMonitorsController(monitorsService);
+
+  const incidentsService = createIncidentsService(lazyPrisma);
+  const incidentsController = createIncidentsController(incidentsService);
+
+  const emailSender = deps.emailSender ?? createSmtpEmailSender(env);
+  const alertChannelsService = createAlertChannelsService(lazyPrisma, env, emailSender);
+  const alertChannelsController = createAlertChannelsController(alertChannelsService, env);
 
   const app = express();
   app.set("trust proxy", 1);
@@ -177,6 +192,11 @@ export function createApp(deps: AppDependencies = {}): Express {
   v1.use(
     "/monitors",
     createMonitorsRouter(monitorsController, requireAuthMiddleware, deps.testRateLimitMax),
+  );
+  v1.use("/incidents", createIncidentsRouter(incidentsController, requireAuthMiddleware));
+  v1.use(
+    "/alert-channels",
+    createAlertChannelsRouter(alertChannelsController, requireAuthMiddleware),
   );
 
   app.use("/api/v1", v1);

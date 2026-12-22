@@ -14,9 +14,7 @@ import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/
 import {
   Activity,
   Bell,
-  ChevronDown,
   Clock,
-  Globe,
   LayoutGrid,
   LogOut,
   Menu,
@@ -163,11 +161,10 @@ function SidebarNav({
 export function DriftWatchShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, theme, setTheme, monitors, incidents, toasts, signOut } = useDriftWatch();
+  const { user, theme, setTheme, incidents, toasts, signOut } = useDriftWatch();
   const [notifOpen, setNotifOpen] = useState(false);
   const [unread, setUnread] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [pendingNav, setPendingNav] = useState<{
     target: DashboardNavId;
     fromPath: string;
@@ -280,58 +277,8 @@ export function DriftWatchShell({ children }: { children: ReactNode }) {
           </button>
         </div>
 
-        {/* Workspace selector */}
-        <div className="relative px-3.5 pb-5">
-          <button
-            type="button"
-            onClick={() => setWorkspaceOpen((v) => !v)}
-            aria-expanded={workspaceOpen}
-            className="flex w-full items-center justify-between gap-2.5 rounded-[14px] bg-[var(--cb-glass-2)] px-3 py-2.5 text-left shadow-[inset_0_0_0_1px_var(--cb-line)] transition-colors hover:bg-[var(--cb-glass-3)]"
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--cb-well)] text-[11.5px] font-bold text-[var(--cb-text)] shadow-[inset_0_0_0_1px_var(--cb-line)]">
-                N
-              </span>
-              <span className="min-w-0 leading-tight">
-                <span className="block truncate text-[13px] font-semibold">Northstar</span>
-                <span className="dw-faint block truncate text-[11px]">Production</span>
-              </span>
-            </span>
-            <ChevronDown
-              size={14}
-              className={`dw-faint shrink-0 transition-transform duration-200 ${
-                workspaceOpen ? "rotate-180" : ""
-              }`}
-            />
-          </button>
-
-          <AnimatePresence>
-            {workspaceOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                transition={{ duration: 0.18, ease: EXPO }}
-                className="dw-float absolute inset-x-3.5 top-[58px] z-30 rounded-[14px] p-1.5"
-              >
-                <div className="flex items-center justify-between rounded-[10px] bg-[var(--cb-well)] px-2.5 py-2 text-[12px]">
-                  <div>
-                    <p className="font-semibold">Northstar</p>
-                    <p className="dw-faint text-[11px]">Production · {monitors.length} monitors</p>
-                  </div>
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ background: "var(--cb-up)" }}
-                    aria-hidden="true"
-                  />
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
         {/* Workspace navigation */}
-        <div className="px-3.5">
+        <div className="px-3.5 pt-1">
           <p className="dw-faint mb-2 px-3 font-mono text-[10.5px] uppercase tracking-[0.14em]">
             Workspace
           </p>
@@ -427,18 +374,13 @@ export function DriftWatchShell({ children }: { children: ReactNode }) {
 
                 <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
                   <Plus size={13} className="dw-faint hidden shrink-0 sm:inline-block" />
-                  <span className="dw-muted truncate">Production</span>
+                  <span className="dw-muted truncate">Workspace</span>
                   <span className="dw-faint">/</span>
                   <span className="truncate font-semibold">{activeLabel}</span>
                 </div>
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="hidden items-center gap-1.5 rounded-lg bg-[var(--cb-glass-2)] px-2.5 py-1.5 text-[11.5px] font-medium shadow-[inset_0_0_0_1px_var(--cb-line)] sm:inline-flex">
-                  <Globe size={12} className="dw-faint" />
-                  <span className="dw-muted">US East · EU West</span>
-                </span>
-
                 <button
                   type="button"
                   aria-label="Notifications"
@@ -482,29 +424,35 @@ export function DriftWatchShell({ children }: { children: ReactNode }) {
           open={notifOpen}
           onClose={() => setNotifOpen(false)}
           title="Recent alerts"
-          sub="Live delivery log across your production endpoints"
+          sub="Active incidents across your monitored endpoints"
         >
           <div className="space-y-3">
-            {openIncidents.map((inc) => (
-              <button
-                key={inc.id}
-                type="button"
-                onClick={() => {
-                  setNotifOpen(false);
-                  router.push(`/incidents?id=${inc.id}`);
-                }}
-                className="dw-pane block w-full p-4 text-left transition-transform hover:-translate-y-0.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] font-semibold dw-muted">{inc.code}</span>
-                  <span className="inline-flex items-center gap-1 font-mono text-[11px] dw-faint">
-                    <Clock size={11} /> {inc.startedAgo}
-                  </span>
-                </div>
-                <p className="mt-1 text-[13.5px] font-semibold">{inc.title}</p>
-                <p className="dw-muted mt-0.5 text-[12.5px]">{inc.summary}</p>
-              </button>
-            ))}
+            {openIncidents.length === 0 ? (
+              <div className="dw-pane p-5 text-center text-[13px] dw-muted">
+                No active incidents right now.
+              </div>
+            ) : (
+              openIncidents.map((inc) => (
+                <button
+                  key={inc.id}
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    router.push(`/incidents?id=${inc.id}`);
+                  }}
+                  className="dw-pane block w-full p-4 text-left transition-transform hover:-translate-y-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-semibold dw-muted">{inc.code}</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] dw-faint">
+                      <Clock size={11} /> {inc.startedAgo}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[13.5px] font-semibold">{inc.title}</p>
+                  <p className="dw-muted mt-0.5 text-[12.5px]">{inc.summary}</p>
+                </button>
+              ))
+            )}
           </div>
         </Sheet>
 

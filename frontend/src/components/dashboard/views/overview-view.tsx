@@ -632,7 +632,7 @@ function IncidentKindBadge({ kind }: { kind: IncidentKind }) {
 
 export function OverviewView() {
   const router = useRouter();
-  const { monitors, incidents } = useDriftWatch();
+  const { monitors, incidents, incidentsLoading, incidentsError, refreshIncidents } = useDriftWatch();
 
   const upCount = monitors.filter((m) => m.status === "up").length;
   const degradedCount = monitors.filter((m) => m.status === "degraded").length;
@@ -770,7 +770,26 @@ export function OverviewView() {
           </div>
 
           <div className="mt-4 flex flex-1 flex-col gap-2.5">
-            {openIncidents.length === 0 ? (
+            {incidentsLoading && incidents.length === 0 ? (
+              <div className="dw-well flex flex-1 flex-col items-center justify-center rounded-[16px] p-6 text-center">
+                <p className="text-[13.5px] font-semibold">Loading incidents…</p>
+                <p className="dw-muted mt-0.5 text-[12px]">Checking active availability and latency alerts.</p>
+              </div>
+            ) : incidentsError && incidents.length === 0 ? (
+              <div className="dw-well flex flex-1 flex-col items-center justify-center rounded-[16px] p-6 text-center">
+                <p className="text-[13.5px] font-semibold" style={{ color: "var(--cb-down)" }}>
+                  Unable to load incidents
+                </p>
+                <p className="dw-muted mt-0.5 text-[12px]">{incidentsError}</p>
+                <button
+                  type="button"
+                  onClick={() => void refreshIncidents()}
+                  className="dw-btn dw-btn-sm mt-3"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : openIncidents.length === 0 ? (
               <div className="dw-well flex flex-1 flex-col items-center justify-center rounded-[16px] p-6 text-center">
                 <CheckCircle2 size={20} style={{ color: "var(--cb-up)" }} />
                 <p className="mt-2 text-[13.5px] font-semibold">All systems operational</p>

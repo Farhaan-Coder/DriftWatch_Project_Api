@@ -81,8 +81,15 @@ function TimelineIcon({ entry }: { entry: IncidentTimelineEntry }) {
 export function IncidentsView() {
   const searchParams = useSearchParams();
   const requestedId = searchParams.get("id");
-  const { incidents, acknowledgeIncident, resolveIncident } = useDriftWatch();
+  const {
+    incidents,
+    incidentsLoading,
+    incidentsError,
+    refreshIncidents,
+    acknowledgeIncident,
+  } = useDriftWatch();
   const [tab, setTab] = useState<IncidentTab>("open");
+  const [acknowledging, setAcknowledging] = useState(false);
   const [selectedId, setSelectedId] = useState<string>(
     requestedId || incidents[0]?.id || ""
   );
@@ -134,7 +141,26 @@ export function IncidentsView() {
         <span className="dw-faint font-mono text-[12px]">Times in UTC</span>
       </div>
 
-      {currentList.length === 0 ? (
+      {incidentsLoading && incidents.length === 0 ? (
+        <Land i={0} className="dw-pane p-10 text-center">
+          <p className="text-[15px] font-semibold">Loading incidents…</p>
+          <p className="dw-muted mt-1 text-[13px]">Fetching incident history and alert deliveries.</p>
+        </Land>
+      ) : incidentsError && incidents.length === 0 ? (
+        <Land i={0} className="dw-pane p-10 text-center">
+          <p className="text-[15px] font-semibold" style={{ color: "var(--cb-down)" }}>
+            Unable to load incidents
+          </p>
+          <p className="dw-muted mt-1 text-[13px]">{incidentsError}</p>
+          <button
+            type="button"
+            onClick={() => void refreshIncidents()}
+            className="dw-btn dw-btn-sm mt-4"
+          >
+            Retry
+          </button>
+        </Land>
+      ) : currentList.length === 0 ? (
         <Land i={0} className="dw-pane p-10 text-center">
           <Check size={24} className="mx-auto" style={{ color: "var(--cb-up)" }} />
           <p className="mt-3 text-[15px] font-semibold">No {tab} incidents</p>
@@ -201,19 +227,23 @@ export function IncidentsView() {
                     {activeIncident.state === "open" ? (
                       <button
                         type="button"
-                        onClick={() => acknowledgeIncident(activeIncident.id)}
+                        disabled={acknowledging}
+                        onClick={async () => {
+                          setAcknowledging(true);
+                          try {
+                            await acknowledgeIncident(activeIncident.id);
+                          } finally {
+                            setAcknowledging(false);
+                          }
+                        }}
                         className="dw-btn dw-btn-ink"
                       >
-                        <Check size={15} /> Acknowledge
+                        <Check size={15} /> {acknowledging ? "Acknowledging…" : "Acknowledge"}
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => resolveIncident(activeIncident.id)}
-                        className="dw-btn dw-btn-ink"
-                      >
-                        <Check size={15} /> Mark resolved
-                      </button>
+                      <span className="dw-well rounded-full px-3.5 py-2 text-[12px] font-medium dw-muted shadow-[inset_0_0_0_1px_var(--cb-line)]">
+                        Acknowledged · Resolves automatically after 2 consecutive healthy checks
+                      </span>
                     )}
                   </div>
                 )}
