@@ -82,6 +82,55 @@ export const openApiSpec = {
     schemas: {
       ErrorResponse: errorResponse,
       PublicUser: publicUserSchema,
+      Pagination: {
+        type: "object",
+        properties: {
+          total: { type: "integer", example: 100 },
+          page: { type: "integer", example: 1 },
+          limit: { type: "integer", example: 20 },
+          totalPages: { type: "integer", example: 5 },
+        },
+        required: ["total", "page", "limit", "totalPages"],
+      },
+      Monitor: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          name: { type: "string", example: "Orders API" },
+          url: { type: "string", example: "https://api.example.com/orders" },
+          method: { type: "string", enum: ["GET", "HEAD", "POST"] },
+          headers: { type: "object", additionalProperties: { type: "string" } },
+          body: { type: "string", nullable: true },
+          hasBody: { type: "boolean" },
+          expectedStatuses: { type: "array", items: { type: "integer" } },
+          intervalSeconds: { type: "integer", enum: [60, 300, 900, 1800, 3600] },
+          timeoutMs: { type: "integer", example: 10000 },
+          latencyThresholdMs: { type: "integer", nullable: true, example: 1500 },
+          failureThreshold: { type: "integer", example: 3 },
+          status: { type: "string", enum: ["PENDING", "UP", "DEGRADED", "DOWN", "PAUSED"] },
+          isPaused: { type: "boolean" },
+          lastCheckedAt: { type: "string", format: "date-time", nullable: true },
+          lastLatencyMs: { type: "integer", nullable: true },
+          uptime24h: { type: "number", nullable: true },
+          createdAt: { type: "string", format: "date-time" },
+          updatedAt: { type: "string", format: "date-time" },
+        },
+      },
+      CheckResult: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          monitorId: { type: "string" },
+          checkedAt: { type: "string", format: "date-time" },
+          outcome: { type: "string", enum: ["UP", "DEGRADED", "DOWN"] },
+          statusCode: { type: "integer", nullable: true },
+          latencyMs: { type: "integer" },
+          errorType: { type: "string", nullable: true },
+          responseBytes: { type: "integer", nullable: true },
+          failureSample: { type: "object", nullable: true },
+          schemaVersionId: { type: "string", nullable: true },
+        },
+      },
     },
   },
   paths: {
@@ -384,6 +433,142 @@ export const openApiSpec = {
           "200": { description: "Session revoked" },
           "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
           "404": { description: "Session not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors": {
+      get: {
+        tags: ["Monitors"],
+        summary: "List monitors owned by the authenticated user",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "page", in: "query", schema: { type: "integer", default: 1 } },
+          { name: "limit", in: "query", schema: { type: "integer", default: 20 } },
+          { name: "status", in: "query", schema: { type: "string", enum: ["PENDING", "UP", "DEGRADED", "DOWN", "PAUSED"] } },
+          { name: "method", in: "query", schema: { type: "string", enum: ["GET", "HEAD", "POST"] } },
+          { name: "search", in: "query", schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Paginated monitors list with masked secrets" },
+          "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+      post: {
+        tags: ["Monitors"],
+        summary: "Create a monitor (max 50 per user) and schedule checks",
+        security: [{ BearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name", "url"],
+                properties: {
+                  name: { type: "string", example: "Orders API" },
+                  url: { type: "string", example: "https://api.example.com/orders" },
+                  method: { type: "string", enum: ["GET", "HEAD", "POST"], default: "GET" },
+                  headers: { type: "object", additionalProperties: { type: "string" } },
+                  body: { type: "string", nullable: true },
+                  expectedStatuses: { type: "array", items: { type: "integer" }, example: [200] },
+                  intervalSeconds: { type: "integer", enum: [60, 300, 900, 1800, 3600], default: 300 },
+                  timeoutMs: { type: "integer", minimum: 1000, maximum: 30000, default: 10000 },
+                  latencyThresholdMs: { type: "integer", nullable: true, example: 1500 },
+                  failureThreshold: { type: "integer", minimum: 1, maximum: 10, default: 3 },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Monitor created" },
+          "400": { description: "Validation failed or blocked SSRF target", content: { "application/json": { schema: errorResponse } } },
+          "403": { description: "50-monitor cap reached", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/test": {
+      post: {
+        tags: ["Monitors"],
+        summary: "Execute a one-off SSRF-guarded check without saving CheckResult history",
+        security: [{ BearerAuth: [] }],
+        responses: {
+          "200": { description: "Immediate check outcome" },
+          "400": { description: "Blocked SSRF target or invalid input", content: { "application/json": { schema: errorResponse } } },
+          "429": { description: "Rate limit exceeded", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/{id}": {
+      get: {
+        tags: ["Monitors"],
+        summary: "Get a single owned monitor",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Monitor details" },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+      patch: {
+        tags: ["Monitors"],
+        summary: "Update a monitor and reschedule if interval changed",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Monitor updated" },
+          "400": { description: "Validation or SSRF error", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+      delete: {
+        tags: ["Monitors"],
+        summary: "Soft-delete a monitor and remove its BullMQ scheduler",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Monitor soft-deleted" },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/{id}/pause": {
+      post: {
+        tags: ["Monitors"],
+        summary: "Pause a monitor and remove its BullMQ scheduler",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Monitor paused" },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/{id}/resume": {
+      post: {
+        tags: ["Monitors"],
+        summary: "Resume a paused monitor and re-register its BullMQ scheduler",
+        security: [{ BearerAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Monitor resumed" },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/{id}/checks": {
+      get: {
+        tags: ["Monitors"],
+        summary: "List paginated check results for an owned monitor",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "page", in: "query", schema: { type: "integer", default: 1 } },
+          { name: "limit", in: "query", schema: { type: "integer", default: 20 } },
+        ],
+        responses: {
+          "200": { description: "Paginated check history" },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },

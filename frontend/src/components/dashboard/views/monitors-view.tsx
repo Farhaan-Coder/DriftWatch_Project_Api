@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -13,8 +13,10 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   TriangleAlert,
 } from "lucide-react";
+import { ApiError } from "@/lib/api";
 import { useDriftWatch } from "@/features/driftwatch/store";
 import type {
   CheckRecord,
@@ -31,7 +33,13 @@ const PAGE_SIZE = 5;
 
 export function MonitorsListView() {
   const router = useRouter();
-  const { monitors, toggleMonitorPause, toast } = useDriftWatch();
+  const {
+    monitors,
+    monitorsLoading,
+    monitorsError,
+    refreshMonitors,
+    toggleMonitorPause,
+  } = useDriftWatch();
   const [statusFilter, setStatusFilter] = useState<MonitorFilter>("all");
   const [methodFilter, setMethodFilter] = useState<MethodFilter>("all");
   const [query, setQuery] = useState("");
@@ -64,7 +72,7 @@ export function MonitorsListView() {
       setQuery("");
       setPage(1);
     } else {
-      toast("Monitor statuses refreshed");
+      void refreshMonitors();
     }
   };
 
@@ -125,6 +133,7 @@ export function MonitorsListView() {
               className="dw-input h-10 w-auto cursor-pointer appearance-none pr-9 pl-3.5 text-[13px] font-medium"
             >
               <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
               <option value="up">Up</option>
               <option value="degraded">Degraded</option>
               <option value="down">Down</option>
@@ -177,7 +186,42 @@ export function MonitorsListView() {
 
       {/* Monitors Table */}
       <Land i={0} label="Monitors inventory" className="dw-pane overflow-hidden">
-        {visible.length === 0 ? (
+        {monitorsLoading && monitors.length === 0 ? (
+          <div className="dw-well m-5 rounded-[18px] p-8 text-center">
+            <p className="text-[14.5px] font-semibold">Loading monitors…</p>
+            <p className="dw-muted mt-1 text-[12.5px]">
+              Fetching your endpoints and latest check statuses.
+            </p>
+          </div>
+        ) : monitorsError && monitors.length === 0 ? (
+          <div className="dw-well m-5 rounded-[18px] p-8 text-center">
+            <p className="text-[14.5px] font-semibold" style={{ color: "var(--cb-down)" }}>
+              Unable to load monitors
+            </p>
+            <p className="dw-muted mt-1 text-[12.5px]">{monitorsError}</p>
+            <button
+              type="button"
+              onClick={() => void refreshMonitors()}
+              className="dw-btn dw-btn-sm mt-4"
+            >
+              Retry
+            </button>
+          </div>
+        ) : monitors.length === 0 ? (
+          <div className="dw-well m-5 rounded-[18px] p-8 text-center">
+            <p className="text-[14.5px] font-semibold">No monitors yet</p>
+            <p className="dw-muted mt-1 text-[12.5px]">
+              Add your first endpoint to start scheduled availability and latency checks.
+            </p>
+            <button
+              type="button"
+              onClick={() => router.push("/monitors/new")}
+              className="dw-btn dw-btn-ink dw-btn-sm mt-4"
+            >
+              <Plus size={14} /> Add monitor
+            </button>
+          </div>
+        ) : visible.length === 0 ? (
           <div className="dw-well m-5 rounded-[18px] p-8 text-center">
             <p className="text-[14.5px] font-semibold">No monitors match that filter</p>
             <p className="dw-muted mt-1 text-[12.5px]">
@@ -257,7 +301,7 @@ export function MonitorsListView() {
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => toggleMonitorPause(m.id)}
+                          onClick={() => void toggleMonitorPause(m.id)}
                           className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--cb-muted)] transition-colors hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)]"
                         >
                           {m.status === "paused" ? (
@@ -333,27 +377,85 @@ export function MonitorsListView() {
 }
 
 export function MonitorFormView({ monitorId }: { monitorId?: string }) {
-  const router = useRouter();
-  const { monitors, createMonitor, updateMonitor, runTestCheck } = useDriftWatch();
+  const {
+    monitors,
+    monitorsLoading,
+    fetchMonitorDetail,
+  } = useDriftWatch();
   const existing = monitorId ? monitors.find((m) => m.id === monitorId) : undefined;
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [fetchingDetail, setFetchingDetail] = useState(false);
 
-  const [name, setName] = useState(existing?.name ?? "Checkout API");
-  const [url, setUrl] = useState(existing?.url ?? "https://api.northstar.dev/v1/checkout");
-  const [method, setMethod] = useState<HttpMethod>(existing?.method ?? "POST");
+  useEffect(() => {
+    if (!monitorId || existing || monitorsLoading) return;
+    let active = true;
+    const raf = requestAnimationFrame(() => {
+      if (active) {
+        setFetchingDetail(true);
+        setLoadError(null);
+      }
+    });
+    void fetchMonitorDetail(monitorId)
+      .catch((err) => {
+        if (active) {
+          setLoadError(err instanceof ApiError ? err.message : "Failed to load monitor");
+        }
+      })
+      .finally(() => {
+        if (active) setFetchingDetail(false);
+      });
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [existing, fetchMonitorDetail, monitorId, monitorsLoading]);
+
+  if (monitorId && !existing && (monitorsLoading || fetchingDetail)) {
+    return (
+      <div className="dw-pane p-8 text-center">
+        <p className="text-[15px] font-semibold">Loading monitor configuration…</p>
+      </div>
+    );
+  }
+
+  if (monitorId && !existing && loadError) {
+    return (
+      <div className="dw-pane p-8 text-center">
+        <p className="text-[15px] font-semibold" style={{ color: "var(--cb-down)" }}>
+          Unable to load monitor
+        </p>
+        <p className="dw-muted mt-1 text-[13px]">{loadError}</p>
+      </div>
+    );
+  }
+
+  return <MonitorFormInner key={existing?.id ?? "new"} existing={existing} />;
+}
+
+function MonitorFormInner({
+  existing,
+}: {
+  existing: ReturnType<typeof useDriftWatch>["monitors"][number] | undefined;
+}) {
+  const router = useRouter();
+  const { createMonitor, updateMonitor, deleteMonitor, runTestCheck } = useDriftWatch();
+
+  const [name, setName] = useState(existing?.name ?? "");
+  const [url, setUrl] = useState(existing?.url ?? "");
+  const [method, setMethod] = useState<HttpMethod>(existing?.method ?? "GET");
   const [authHeader, setAuthHeader] = useState(
-    existing?.headers.find((h) => h.key.toLowerCase() === "authorization")?.value ??
-      "Bearer •••••••••••••"
+    existing?.headers.find((h) => h.key.toLowerCase() === "authorization")?.value ?? "",
   );
-  const [bodyJson, setBodyJson] = useState(
-    existing?.bodyJson ?? '{ "dry_run": true, "cart_id": "probe-cart" }'
-  );
-  const [expectedCodes, setExpectedCodes] = useState(existing?.expectedCodes ?? "200, 204");
+  const [bodyJson, setBodyJson] = useState(existing?.bodyJson ?? "");
+  const [expectedCodes, setExpectedCodes] = useState(existing?.expectedCodes ?? "200");
   const [timeoutSec, setTimeoutSec] = useState(existing?.timeoutSec ?? 10);
   const [intervalMin, setIntervalMin] = useState(existing?.intervalMin ?? 5);
   const [latencyThresholdMs, setLatencyThresholdMs] = useState(
-    existing?.latencyThresholdMs ?? 500
+    existing?.latencyThresholdMs ?? 500,
   );
   const [failureThreshold, setFailureThreshold] = useState(existing?.failureThreshold ?? 3);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<CheckRecord | null>(null);
@@ -375,29 +477,57 @@ export function MonitorFormView({ monitorId }: { monitorId?: string }) {
   });
 
   const handleTestNow = async () => {
+    if (!/^https?:\/\//i.test(url.trim())) {
+      setErrorMsg("Enter a valid http:// or https:// URL before testing.");
+      return;
+    }
     setTesting(true);
     setErrorMsg(null);
     try {
       const result = await runTestCheck(buildInput());
       setTestResult(result);
+    } catch (err) {
+      setTestResult(null);
+      setErrorMsg(err instanceof ApiError ? err.message : "Test check failed");
     } finally {
       setTesting(false);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !/^https?:\/\//i.test(url.trim())) {
       setErrorMsg("Enter a monitor name and a valid http:// or https:// URL.");
       return;
     }
-    const payload = buildInput();
-    if (existing) {
-      updateMonitor(existing.id, payload);
-      router.push(`/monitors/${existing.id}`);
-    } else {
-      const created = createMonitor(payload);
-      router.push(`/monitors/${created.id}`);
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const payload = buildInput();
+      if (existing) {
+        await updateMonitor(existing.id, payload);
+        router.push(`/monitors/${existing.id}`);
+      } else {
+        const created = await createMonitor(payload);
+        router.push(`/monitors/${created.id}`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : "Failed to save monitor");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!existing) return;
+    setDeleting(true);
+    setErrorMsg(null);
+    try {
+      await deleteMonitor(existing.id);
+      router.push("/monitors");
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : "Failed to delete monitor");
+      setDeleting(false);
     }
   };
 
@@ -689,17 +819,31 @@ export function MonitorFormView({ monitorId }: { monitorId?: string }) {
             </div>
           </Land>
 
-          <div className="flex items-center justify-end gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => router.back()}
-              className="dw-btn"
-            >
-              Cancel
-            </button>
-            <button type="submit" className="dw-btn dw-btn-ink">
-              <Check size={15} /> Save monitor
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+            <div>
+              {existing && (
+                <button
+                  type="button"
+                  onClick={() => void handleDelete()}
+                  disabled={deleting || saving}
+                  className="dw-btn text-[var(--cb-down)]"
+                >
+                  <Trash2 size={14} /> {deleting ? "Deleting…" : "Delete monitor"}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => router.back()}
+                className="dw-btn"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={saving || deleting} className="dw-btn dw-btn-ink">
+                <Check size={15} /> {saving ? "Saving…" : "Save monitor"}
+              </button>
+            </div>
           </div>
         </div>
       </div>

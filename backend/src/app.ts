@@ -23,6 +23,12 @@ import {
 import { createUsersController } from "./modules/users/users.controller";
 import { createUsersRouter } from "./modules/users/users.routes";
 import { createUsersService } from "./modules/users/users.service";
+import { createMonitorsController } from "./modules/monitors/monitors.controller";
+import { createMonitorsRouter } from "./modules/monitors/monitors.routes";
+import { createMonitorsService } from "./modules/monitors/monitors.service";
+import { getChecksQueue } from "./queues/queues";
+import { createBullMqCheckScheduler, type CheckScheduler } from "./queues/scheduler";
+import type { safeFetch } from "./services/ssrfGuard";
 import { AppError } from "./utils/errors";
 import { sendSuccess } from "./utils/response";
 
@@ -34,6 +40,9 @@ export interface AppDependencies {
   githubOAuthClient?: GitHubOAuthClient;
   googleOAuthClient?: GoogleOAuthClient;
   authRateLimitMax?: number;
+  testRateLimitMax?: number;
+  checkScheduler?: CheckScheduler;
+  safeFetchFn?: typeof safeFetch;
 }
 
 export function createApp(deps: AppDependencies = {}): Express {
@@ -63,6 +72,36 @@ export function createApp(deps: AppDependencies = {}): Express {
   const authController = createAuthController(authService, env);
   const usersService = createUsersService(lazyPrisma);
   const usersController = createUsersController(usersService);
+
+  let resolvedScheduler: CheckScheduler | null = deps.checkScheduler ?? null;
+  const lazyScheduler: CheckScheduler = {
+    async upsertMonitor(monitorId, intervalSeconds) {
+      if (!resolvedScheduler) {
+        resolvedScheduler = createBullMqCheckScheduler(getChecksQueue());
+      }
+      await resolvedScheduler.upsertMonitor(monitorId, intervalSeconds);
+    },
+    async removeMonitor(monitorId) {
+      if (!resolvedScheduler) {
+        resolvedScheduler = createBullMqCheckScheduler(getChecksQueue());
+      }
+      await resolvedScheduler.removeMonitor(monitorId);
+    },
+    async reconcileActiveMonitors(prismaClient) {
+      if (!resolvedScheduler) {
+        resolvedScheduler = createBullMqCheckScheduler(getChecksQueue());
+      }
+      return resolvedScheduler.reconcileActiveMonitors(prismaClient);
+    },
+  };
+
+  const monitorsService = createMonitorsService(
+    lazyPrisma,
+    env,
+    lazyScheduler,
+    deps.safeFetchFn,
+  );
+  const monitorsController = createMonitorsController(monitorsService);
 
   const app = express();
   app.set("trust proxy", 1);
@@ -135,6 +174,10 @@ export function createApp(deps: AppDependencies = {}): Express {
 
   v1.use("/auth", createAuthRouter(authController, deps.authRateLimitMax));
   v1.use("/users", createUsersRouter(usersController, requireAuthMiddleware));
+  v1.use(
+    "/monitors",
+    createMonitorsRouter(monitorsController, requireAuthMiddleware, deps.testRateLimitMax),
+  );
 
   app.use("/api/v1", v1);
 

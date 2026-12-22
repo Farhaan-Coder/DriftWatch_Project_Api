@@ -411,6 +411,12 @@ export function StatusPill({ status }: { status: MonitorStatus }) {
     MonitorStatus,
     { label: string; color: string; bg: string; Icon: typeof Check }
   > = {
+    pending: {
+      label: "Pending",
+      color: "var(--cb-muted)",
+      bg: "var(--cb-well)",
+      Icon: Pause,
+    },
     up: { label: "Up", color: "var(--cb-up)", bg: "var(--cb-up-soft)", Icon: Check },
     degraded: {
       label: "Degraded",

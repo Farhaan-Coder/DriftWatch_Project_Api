@@ -85,6 +85,18 @@ export async function refreshAccessToken(): Promise<RefreshResponseData | null> 
   return refreshInFlight;
 }
 
+export interface PaginationMeta {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export interface ApiResponseWithMeta<T> {
+  data: T;
+  pagination?: PaginationMeta;
+}
+
 export interface ApiFetchOptions extends RequestInit {
   skipAuthRefresh?: boolean;
 }
@@ -105,7 +117,10 @@ async function parseError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message, fields);
 }
 
-export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+export async function apiFetchWithMeta<T>(
+  path: string,
+  options: ApiFetchOptions = {},
+): Promise<ApiResponseWithMeta<T>> {
   const { skipAuthRefresh = false, headers: customHeaders, ...rest } = options;
 
   const buildHeaders = (): Headers => {
@@ -146,8 +161,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
         if (!retryRes.ok) {
           throw await parseError(retryRes);
         }
-        const retryJson = (await retryRes.json()) as { data: T };
-        return retryJson.data;
+        return (await retryRes.json()) as ApiResponseWithMeta<T>;
       }
 
       unauthorizedHandler?.();
@@ -158,6 +172,10 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     throw await parseError(res);
   }
 
-  const json = (await res.json()) as { data: T };
+  return (await res.json()) as ApiResponseWithMeta<T>;
+}
+
+export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const json = await apiFetchWithMeta<T>(path, options);
   return json.data;
 }

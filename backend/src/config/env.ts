@@ -45,7 +45,22 @@ export const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
   GOOGLE_CALLBACK_URL: optionalUrl,
 
+  ALLOW_PRIVATE_TARGETS: z.preprocess((val) => {
+    if (val === undefined || val === "") return false;
+    if (val === true || val === "true") return true;
+    if (val === false || val === "false") return false;
+    return val;
+  }, z.boolean()),
+
   SENTRY_DSN: optionalUrl,
+}).superRefine((data, ctx) => {
+  if (data.NODE_ENV === "production" && data.ALLOW_PRIVATE_TARGETS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["ALLOW_PRIVATE_TARGETS"],
+      message: "ALLOW_PRIVATE_TARGETS must be false when NODE_ENV=production",
+    });
+  }
 });
 
 export type Env = z.infer<typeof envSchema>;

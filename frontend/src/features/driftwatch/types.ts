@@ -1,4 +1,4 @@
-export type MonitorStatus = "up" | "degraded" | "down" | "paused";
+export type MonitorStatus = "pending" | "up" | "degraded" | "down" | "paused";
 export type HttpMethod = "GET" | "HEAD" | "POST";
 export type IncidentKind = "availability" | "latency" | "schema";
 export type IncidentState = "open" | "acknowledged" | "resolved";
@@ -58,6 +58,7 @@ export interface Monitor {
   failureThreshold: number;
   headers: MonitorHeaderEntry[];
   bodyJson: string;
+  hasBody?: boolean;
   baselineVersion: number;
   latestVersion: number;
   schemaDiffs: SchemaFieldDiff[];

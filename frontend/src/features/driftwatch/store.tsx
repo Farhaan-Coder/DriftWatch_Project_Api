@@ -12,12 +12,14 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/auth/AuthProvider";
-import { apiFetch, ApiError } from "@/lib/api";
+import { apiFetch, apiFetchWithMeta, ApiError, type PaginationMeta } from "@/lib/api";
 import type {
   ActiveSession,
   AlertChannel,
   CheckRecord,
+  HttpMethod,
   Incident,
+  LatencySeriesPoint,
   Monitor,
   MonitorFormInput,
   MonitorStatus,
@@ -27,464 +29,216 @@ import type {
 } from "./types";
 
 const THEME_KEY = "driftwatch_theme";
+const MASK_SENTINEL = "••••••••";
 
-function makeSeries(baseAvg: number, baseP95: number, seed: number) {
-  const labels = [
-    "00:00",
-    "01:00",
-    "02:00",
-    "03:00",
-    "04:00",
-    "05:00",
-    "06:00",
-    "07:00",
-    "08:00",
-    "09:00",
-    "10:00",
-    "11:00",
-    "12:00",
-    "13:00",
-    "14:00",
-    "15:00",
-    "16:00",
-    "17:00",
-    "18:00",
-    "19:00",
-    "20:00",
-    "21:00",
-    "22:00",
-    "23:00",
-  ];
-  return labels.map((label, idx) => {
-    const wave = Math.sin((idx + seed) * 0.7) * 0.18 + Math.cos((idx + seed) * 0.35) * 0.1;
-    const spike = idx === 6 ? 0.35 : idx === 15 ? 0.24 : 0;
-    const avgMs = Math.max(24, Math.round(baseAvg * (1 + wave + spike * 0.6)));
-    const p95Ms = Math.max(avgMs + 18, Math.round(baseP95 * (0.78 + wave * 0.55 + spike)));
-    return { label, avgMs, p95Ms };
-  });
+interface BackendMonitor {
+  id: string;
+  name: string;
+  url: string;
+  method: HttpMethod;
+  headers: Record<string, string>;
+  body: string | null;
+  hasBody: boolean;
+  expectedStatuses: number[];
+  intervalSeconds: number;
+  timeoutMs: number;
+  latencyThresholdMs: number | null;
+  failureThreshold: number;
+  status: "PENDING" | "UP" | "DEGRADED" | "DOWN" | "PAUSED";
+  isPaused: boolean;
+  lastCheckedAt: string | null;
+  lastLatencyMs: number | null;
+  uptime24h: number | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
-function makeBars(
-  count: number,
-  degradedIdx: number[],
-  downIdx: number[] = []
-): ("up" | "degraded" | "down")[] {
-  return Array.from({ length: count }, (_, i) => {
-    if (downIdx.includes(i)) return "down";
-    if (degradedIdx.includes(i)) return "degraded";
-    return "up";
-  });
+interface BackendCheckResult {
+  id: string;
+  monitorId: string;
+  checkedAt: string;
+  outcome: "UP" | "DEGRADED" | "DOWN";
+  statusCode: number | null;
+  latencyMs: number;
+  errorType: string | null;
+  responseBytes: number | null;
+  schemaVersionId: string | null;
 }
 
-const INITIAL_MONITORS: Monitor[] = [
-  {
-    id: "checkout-api",
-    name: "Checkout API",
-    url: "https://api.northstar.dev/v1/checkout",
-    method: "POST",
-    status: "degraded",
-    latencyMs: 428,
-    avgLatencyMs: 164,
-    p95LatencyMs: 428,
-    uptime24h: "99.86%",
-    uptime7d: "99.92%",
-    uptime30d: "99.94%",
-    lastCheckAgo: "18s ago",
-    expectedCodes: "200, 204",
-    timeoutSec: 10,
-    intervalMin: 5,
-    latencyThresholdMs: 500,
-    failureThreshold: 3,
-    headers: [{ key: "Authorization", value: "Bearer dw_live_98a7c1e2", masked: true }],
-    bodyJson: '{ "dry_run": true, "cart_id": "probe-cart" }',
-    baselineVersion: 12,
-    latestVersion: 13,
-    schemaDiffs: [
-      {
-        id: "sd-1",
-        path: "$.payment.currency",
-        kind: "missing",
-        summary: "string → absent",
-        beforeType: "string",
-        afterType: "absent",
-      },
-      {
-        id: "sd-2",
-        path: "$.payment.fee_cents",
-        kind: "added",
-        summary: "absent → integer",
-        beforeType: "absent",
-        afterType: "integer",
-      },
-      {
-        id: "sd-3",
-        path: "$.order.total",
-        kind: "type_changed",
-        summary: "number → string",
-        beforeType: "number",
-        afterType: "string",
-      },
-    ],
-    latencySeries: makeSeries(164, 428, 1),
+interface BackendTestCheckResult {
+  checkedAt: string;
+  outcome: "UP" | "DEGRADED" | "DOWN";
+  statusCode: number | null;
+  latencyMs: number;
+  errorType: string | null;
+  responseBytes: number | null;
+  message: string;
+}
+
+function formatRelativeTime(iso: string | null): string {
+  if (!iso) return "Never";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 5) return "Just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}
+
+function toCheckRecord(item: BackendCheckResult): CheckRecord {
+  const timestampUtc = new Date(item.checkedAt).toISOString().slice(11, 19);
+  const status: MonitorStatus =
+    item.outcome === "UP" ? "up" : item.outcome === "DEGRADED" ? "degraded" : "down";
+  const message = item.errorType
+    ? `${item.errorType}${item.statusCode ? ` (HTTP ${item.statusCode})` : ""}`
+    : `HTTP ${item.statusCode ?? "—"}`;
+  return {
+    id: item.id,
+    timestampUtc,
+    status,
+    httpCode: item.statusCode,
+    latencyMs: item.latencyMs,
+    message,
+    schemaVersion: 1,
+  };
+}
+
+function deriveMetricsFromChecks(checks: CheckRecord[]): {
+  avgLatencyMs: number;
+  p95LatencyMs: number;
+  latencySeries: LatencySeriesPoint[];
+  uptimeBars: Monitor["uptimeBars"];
+} {
+  const latencies = checks
+    .map((c) => c.latencyMs)
+    .filter((n): n is number => n !== null && Number.isFinite(n));
+  const avgLatencyMs =
+    latencies.length > 0
+      ? Math.round(latencies.reduce((acc, v) => acc + v, 0) / latencies.length)
+      : 0;
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const p95LatencyMs =
+    sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : 0;
+
+  const chronological = [...checks].reverse();
+  const latencySeries: LatencySeriesPoint[] = chronological.map((c) => ({
+    label: c.timestampUtc.slice(0, 5),
+    avgMs: c.latencyMs ?? 0,
+    p95Ms: c.latencyMs ?? 0,
+  }));
+
+  const bars = chronological.map((c): "up" | "degraded" | "down" =>
+    c.status === "down" ? "down" : c.status === "degraded" ? "degraded" : "up",
+  );
+
+  return {
+    avgLatencyMs,
+    p95LatencyMs,
+    latencySeries,
     uptimeBars: {
-      "24h": makeBars(24, [15, 16, 17, 19]),
-      "7d": makeBars(28, [8, 22, 23, 25]),
-      "30d": makeBars(30, [4, 18, 26, 28, 29]),
+      "24h": bars,
+      "7d": bars,
+      "30d": bars,
     },
-    recentChecks: [
-      {
-        id: "chk-1",
-        timestampUtc: "12:45:00",
-        status: "degraded",
-        httpCode: 200,
-        latencyMs: 428,
-        message: "Schema drift detected on 3 fields",
-        schemaVersion: 13,
-      },
-      {
-        id: "chk-2",
-        timestampUtc: "12:40:00",
-        status: "degraded",
-        httpCode: 200,
-        latencyMs: 417,
-        message: "Schema drift detected on 3 fields",
-        schemaVersion: 13,
-      },
-      {
-        id: "chk-3",
-        timestampUtc: "12:35:00",
-        status: "degraded",
-        httpCode: 200,
-        latencyMs: 395,
-        message: "Schema drift detected on 3 fields",
-        schemaVersion: 13,
-      },
-      {
-        id: "chk-4",
-        timestampUtc: "12:30:00",
-        status: "up",
-        httpCode: 200,
-        latencyMs: 151,
-        message: "Response matched baseline v12",
-        schemaVersion: 12,
-      },
-      {
-        id: "chk-5",
-        timestampUtc: "12:25:00",
-        status: "up",
-        httpCode: 200,
-        latencyMs: 157,
-        message: "Response matched baseline v12",
-        schemaVersion: 12,
-      },
-    ],
-  },
-  {
-    id: "auth-api",
-    name: "Auth API",
-    url: "https://auth.northstar.dev/healthz",
-    method: "GET",
-    status: "up",
-    latencyMs: 82,
-    avgLatencyMs: 74,
-    p95LatencyMs: 124,
-    uptime24h: "100%",
-    uptime7d: "100%",
-    uptime30d: "99.99%",
-    lastCheckAgo: "24s ago",
-    expectedCodes: "200",
-    timeoutSec: 5,
-    intervalMin: 1,
-    latencyThresholdMs: 250,
-    failureThreshold: 3,
-    headers: [{ key: "X-Probe-Region", value: "global", masked: false }],
-    bodyJson: "",
-    baselineVersion: 7,
-    latestVersion: 7,
-    schemaDiffs: [],
-    latencySeries: makeSeries(74, 124, 3),
-    uptimeBars: {
-      "24h": makeBars(24, []),
-      "7d": makeBars(28, []),
-      "30d": makeBars(30, [11]),
-    },
-    recentChecks: [
-      {
-        id: "a-1",
-        timestampUtc: "12:45:00",
-        status: "up",
-        httpCode: 200,
-        latencyMs: 82,
-        message: "Healthy",
-        schemaVersion: 7,
-      },
-      {
-        id: "a-2",
-        timestampUtc: "12:44:00",
-        status: "up",
-        httpCode: 200,
-        latencyMs: 76,
-        message: "Healthy",
-        schemaVersion: 7,
-      },
-    ],
-  },
-  {
-    id: "billing-api",
-    name: "Billing API",
-    url: "https://billing.northstar.dev/health",
-    method: "GET",
-    status: "down",
-    latencyMs: null,
-    avgLatencyMs: 210,
-    p95LatencyMs: 640,
-    uptime24h: "98.70%",
-    uptime7d: "99.41%",
-    uptime30d: "99.68%",
-    lastCheckAgo: "32s ago",
-    expectedCodes: "200",
-    timeoutSec: 10,
-    intervalMin: 1,
-    latencyThresholdMs: 450,
-    failureThreshold: 3,
-    headers: [{ key: "Authorization", value: "Bearer dw_bill_6610a", masked: true }],
-    bodyJson: "",
-    baselineVersion: 4,
-    latestVersion: 4,
-    schemaDiffs: [],
-    latencySeries: makeSeries(210, 520, 5),
-    uptimeBars: {
-      "24h": makeBars(24, [], [21, 22, 23]),
-      "7d": makeBars(28, [12], [26, 27]),
-      "30d": makeBars(30, [10, 19], [28, 29]),
-    },
-    recentChecks: [
-      {
-        id: "b-1",
-        timestampUtc: "12:42:00",
-        status: "down",
-        httpCode: 503,
-        latencyMs: 1120,
-        message: "HTTP 503 Service Unavailable (us-east-1)",
-        schemaVersion: 4,
-      },
-      {
-        id: "b-2",
-        timestampUtc: "12:41:00",
-        status: "down",
-        httpCode: 503,
-        latencyMs: 1040,
-        message: "HTTP 503 Service Unavailable (eu-west-1)",
-        schemaVersion: 4,
-      },
-      {
-        id: "b-3",
-        timestampUtc: "12:40:00",
-        status: "down",
-        httpCode: 503,
-        latencyMs: 990,
-        message: "HTTP 503 Service Unavailable (us-east-1)",
-        schemaVersion: 4,
-      },
-    ],
-  },
-  {
-    id: "search-api",
-    name: "Search API",
-    url: "https://search.northstar.dev/health",
-    method: "GET",
-    status: "degraded",
-    latencyMs: 765,
-    avgLatencyMs: 390,
-    p95LatencyMs: 765,
-    uptime24h: "99.96%",
-    uptime7d: "99.94%",
-    uptime30d: "99.95%",
-    lastCheckAgo: "40s ago",
-    expectedCodes: "200",
-    timeoutSec: 10,
-    intervalMin: 5,
-    latencyThresholdMs: 500,
-    failureThreshold: 3,
-    headers: [],
-    bodyJson: "",
-    baselineVersion: 9,
-    latestVersion: 9,
-    schemaDiffs: [],
-    latencySeries: makeSeries(390, 765, 7),
-    uptimeBars: {
-      "24h": makeBars(24, [18, 20, 21, 22, 23]),
-      "7d": makeBars(28, [20, 24, 27]),
-      "30d": makeBars(30, [14, 27, 29]),
-    },
-    recentChecks: [
-      {
-        id: "s-1",
-        timestampUtc: "12:44:00",
-        status: "degraded",
-        httpCode: 200,
-        latencyMs: 765,
-        message: "Latency exceeded 500 ms threshold",
-        schemaVersion: 9,
-      },
-    ],
-  },
-  {
-    id: "webhooks-api",
-    name: "Webhooks Dispatcher",
-    url: "https://hooks.northstar.dev/v1/ready",
-    method: "GET",
-    status: "up",
-    latencyMs: 112,
-    avgLatencyMs: 98,
-    p95LatencyMs: 158,
-    uptime24h: "100%",
-    uptime7d: "99.98%",
-    uptime30d: "99.97%",
-    lastCheckAgo: "48s ago",
-    expectedCodes: "200",
-    timeoutSec: 8,
-    intervalMin: 5,
-    latencyThresholdMs: 400,
-    failureThreshold: 3,
-    headers: [],
-    bodyJson: "",
-    baselineVersion: 3,
-    latestVersion: 3,
-    schemaDiffs: [],
-    latencySeries: makeSeries(98, 158, 9),
-    uptimeBars: {
-      "24h": makeBars(24, []),
-      "7d": makeBars(28, []),
-      "30d": makeBars(30, [6]),
-    },
-    recentChecks: [],
-  },
-  {
-    id: "inventory-api",
-    name: "Inventory Service",
-    url: "https://inventory.northstar.dev/v2/status",
-    method: "GET",
-    status: "up",
-    latencyMs: 136,
-    avgLatencyMs: 121,
-    p95LatencyMs: 210,
-    uptime24h: "100%",
-    uptime7d: "100%",
-    uptime30d: "99.96%",
-    lastCheckAgo: "54s ago",
-    expectedCodes: "200",
-    timeoutSec: 10,
-    intervalMin: 5,
-    latencyThresholdMs: 450,
-    failureThreshold: 3,
-    headers: [],
-    bodyJson: "",
-    baselineVersion: 5,
-    latestVersion: 5,
-    schemaDiffs: [],
-    latencySeries: makeSeries(121, 210, 11),
-    uptimeBars: {
-      "24h": makeBars(24, []),
-      "7d": makeBars(28, []),
-      "30d": makeBars(30, []),
-    },
-    recentChecks: [],
-  },
-  {
-    id: "notifications-api",
-    name: "Notifications Worker",
-    url: "https://notify.northstar.dev/health",
-    method: "HEAD",
-    status: "up",
-    latencyMs: 61,
-    avgLatencyMs: 54,
-    p95LatencyMs: 88,
-    uptime24h: "100%",
-    uptime7d: "100%",
-    uptime30d: "100%",
-    lastCheckAgo: "1m ago",
-    expectedCodes: "200, 204",
-    timeoutSec: 5,
-    intervalMin: 5,
-    latencyThresholdMs: 300,
-    failureThreshold: 3,
-    headers: [],
-    bodyJson: "",
-    baselineVersion: 2,
-    latestVersion: 2,
-    schemaDiffs: [],
-    latencySeries: makeSeries(54, 88, 13),
-    uptimeBars: {
-      "24h": makeBars(24, []),
-      "7d": makeBars(28, []),
-      "30d": makeBars(30, []),
-    },
-    recentChecks: [],
-  },
-  {
-    id: "analytics-ingest",
-    name: "Analytics Ingest",
-    url: "https://events.northstar.dev/v1/ping",
-    method: "GET",
-    status: "up",
-    latencyMs: 95,
-    avgLatencyMs: 89,
-    p95LatencyMs: 145,
-    uptime24h: "100%",
-    uptime7d: "99.95%",
-    uptime30d: "99.91%",
-    lastCheckAgo: "1m ago",
-    expectedCodes: "200",
-    timeoutSec: 10,
-    intervalMin: 15,
-    latencyThresholdMs: 350,
-    failureThreshold: 3,
-    headers: [],
-    bodyJson: "",
-    baselineVersion: 6,
-    latestVersion: 6,
-    schemaDiffs: [],
-    latencySeries: makeSeries(89, 145, 15),
-    uptimeBars: {
-      "24h": makeBars(24, []),
-      "7d": makeBars(28, [3]),
-      "30d": makeBars(30, [9, 10]),
-    },
-    recentChecks: [],
-  },
-  {
-    id: "legacy-export",
-    name: "Legacy CSV Export",
-    url: "https://exports.northstar.dev/v1/health",
-    method: "GET",
-    status: "paused",
-    latencyMs: null,
-    avgLatencyMs: 310,
-    p95LatencyMs: 490,
-    uptime24h: "99.20%",
-    uptime7d: "99.20%",
-    uptime30d: "98.80%",
-    lastCheckAgo: "Paused 2h ago",
-    expectedCodes: "200",
-    timeoutSec: 20,
-    intervalMin: 30,
-    latencyThresholdMs: 800,
-    failureThreshold: 3,
-    headers: [],
-    bodyJson: "",
+  };
+}
+
+function toFrontendMonitor(m: BackendMonitor, checks: CheckRecord[] = []): Monitor {
+  const status = m.status.toLowerCase() as MonitorStatus;
+  const derived = deriveMetricsFromChecks(checks);
+  const uptimeStr = m.uptime24h !== null ? `${m.uptime24h}%` : "—";
+  return {
+    id: m.id,
+    name: m.name,
+    url: m.url,
+    method: m.method,
+    status,
+    latencyMs: m.lastLatencyMs ?? checks[0]?.latencyMs ?? null,
+    avgLatencyMs: derived.avgLatencyMs || (m.lastLatencyMs ?? 0),
+    p95LatencyMs: derived.p95LatencyMs || (m.lastLatencyMs ?? 0),
+    uptime24h: uptimeStr,
+    uptime7d: uptimeStr,
+    uptime30d: uptimeStr,
+    lastCheckAgo: status === "paused" ? "Paused" : formatRelativeTime(m.lastCheckedAt),
+    expectedCodes: m.expectedStatuses.join(", "),
+    timeoutSec: Math.max(1, Math.round(m.timeoutMs / 1000)),
+    intervalMin: Math.max(1, Math.round(m.intervalSeconds / 60)),
+    latencyThresholdMs: m.latencyThresholdMs ?? 500,
+    failureThreshold: m.failureThreshold,
+    headers: Object.entries(m.headers ?? {}).map(([key, value]) => ({
+      key,
+      value,
+      masked: true,
+    })),
+    bodyJson: m.body ?? "",
+    hasBody: m.hasBody,
     baselineVersion: 1,
     latestVersion: 1,
     schemaDiffs: [],
-    latencySeries: makeSeries(310, 490, 17),
-    uptimeBars: {
-      "24h": makeBars(24, []),
-      "7d": makeBars(28, []),
-      "30d": makeBars(30, []),
-    },
-    recentChecks: [],
-  },
-];
+    latencySeries: derived.latencySeries,
+    uptimeBars: derived.uptimeBars,
+    recentChecks: checks,
+  };
+}
+
+function parseExpectedStatuses(raw: string): number[] {
+  const parsed = raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 100 && n <= 599);
+  return parsed.length > 0 ? parsed : [200];
+}
+
+function buildMonitorPayload(input: MonitorFormInput, isUpdate: boolean) {
+  const headers: Record<string, string> = {};
+  let hasUnmaskedHeaders = false;
+  for (const entry of input.headers) {
+    const key = entry.key.trim();
+    const val = entry.value.trim();
+    if (!key || !val) continue;
+    if (val === MASK_SENTINEL || val === "Bearer •••••••••••••") continue;
+    headers[key] = val;
+    hasUnmaskedHeaders = true;
+  }
+
+  const trimmedBody = input.bodyJson.trim();
+  const bodyWasMasked = trimmedBody === MASK_SENTINEL;
+
+  return {
+    name: input.name.trim(),
+    url: input.url.trim(),
+    method: input.method,
+    expectedStatuses: parseExpectedStatuses(input.expectedCodes),
+    intervalSeconds: input.intervalMin * 60,
+    timeoutMs: input.timeoutSec * 1000,
+    latencyThresholdMs: input.latencyThresholdMs,
+    failureThreshold: input.failureThreshold,
+    ...(isUpdate
+      ? hasUnmaskedHeaders
+        ? { headers }
+        : input.headers.length === 0
+          ? { headers: {} }
+          : {}
+      : hasUnmaskedHeaders
+        ? { headers }
+        : {}),
+    ...(input.method === "POST"
+      ? isUpdate
+        ? bodyWasMasked
+          ? {}
+          : { body: input.bodyJson || null }
+        : trimmedBody && !bodyWasMasked
+          ? { body: input.bodyJson }
+          : {}
+      : isUpdate
+        ? { body: null }
+        : {}),
+  };
+}
 
 const INITIAL_INCIDENTS: Incident[] = [
   {
@@ -677,6 +431,8 @@ interface DriftWatchContextValue {
   user: SessionUser | null;
   sessionReady: boolean;
   sessionsLoading: boolean;
+  monitorsLoading: boolean;
+  monitorsError: string | null;
   theme: ThemeMode;
   setTheme: (next: ThemeMode) => void;
   monitors: Monitor[];
@@ -685,10 +441,17 @@ interface DriftWatchContextValue {
   sessions: ActiveSession[];
   toasts: ToastNotice[];
   toast: (text: string, tone?: ToastNotice["tone"]) => void;
-  toggleMonitorPause: (id: string) => void;
-  createMonitor: (input: MonitorFormInput) => Monitor;
-  updateMonitor: (id: string, input: MonitorFormInput) => void;
-  deleteMonitor: (id: string) => void;
+  refreshMonitors: () => Promise<void>;
+  fetchMonitorDetail: (id: string) => Promise<Monitor>;
+  fetchMonitorChecks: (
+    id: string,
+    page?: number,
+    limit?: number,
+  ) => Promise<{ items: CheckRecord[]; pagination?: PaginationMeta }>;
+  toggleMonitorPause: (id: string) => Promise<void>;
+  createMonitor: (input: MonitorFormInput) => Promise<Monitor>;
+  updateMonitor: (id: string, input: MonitorFormInput) => Promise<Monitor>;
+  deleteMonitor: (id: string) => Promise<void>;
   runTestCheck: (input: MonitorFormInput) => Promise<CheckRecord>;
   captureBaseline: (monitorId: string) => void;
   acceptSchemaChanges: (monitorId: string) => void;
@@ -711,7 +474,9 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const auth = useAuth();
   const [theme, setThemeState] = useState<ThemeMode>("light");
-  const [monitors, setMonitors] = useState<Monitor[]>(INITIAL_MONITORS);
+  const [monitors, setMonitors] = useState<Monitor[]>([]);
+  const [monitorsLoading, setMonitorsLoading] = useState(false);
+  const [monitorsError, setMonitorsError] = useState<string | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>(INITIAL_INCIDENTS);
   const [channels, setChannels] = useState<AlertChannel[]>(INITIAL_CHANNELS);
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
@@ -798,6 +563,88 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     };
   }, [auth.isAuthenticated]);
 
+  const refreshMonitors = useCallback(async () => {
+    if (!auth.isAuthenticated) {
+      setMonitors([]);
+      setMonitorsError(null);
+      return;
+    }
+    setMonitorsLoading(true);
+    setMonitorsError(null);
+    try {
+      const list = await apiFetch<BackendMonitor[]>("/api/v1/monitors?limit=100");
+      setMonitors((prev) => {
+        const prevMap = new Map(prev.map((m) => [m.id, m]));
+        return list.map((bm) => toFrontendMonitor(bm, prevMap.get(bm.id)?.recentChecks ?? []));
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Failed to load monitors";
+      setMonitorsError(message);
+    } finally {
+      setMonitorsLoading(false);
+    }
+  }, [auth.isAuthenticated]);
+
+  useEffect(() => {
+    let active = true;
+    if (!auth.isAuthenticated) {
+      const raf = requestAnimationFrame(() => {
+        if (active) {
+          setMonitors([]);
+          setMonitorsError(null);
+          setMonitorsLoading(false);
+        }
+      });
+      return () => {
+        active = false;
+        cancelAnimationFrame(raf);
+      };
+    }
+
+    const raf = requestAnimationFrame(() => {
+      if (active) {
+        setMonitorsLoading(true);
+        setMonitorsError(null);
+      }
+    });
+
+    apiFetch<BackendMonitor[]>("/api/v1/monitors?limit=100")
+      .then((list) => {
+        if (!active) return;
+        setMonitors((prev) => {
+          const prevMap = new Map(prev.map((m) => [m.id, m]));
+          return list.map((bm) => toFrontendMonitor(bm, prevMap.get(bm.id)?.recentChecks ?? []));
+        });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setMonitorsError(err instanceof ApiError ? err.message : "Failed to load monitors");
+      })
+      .finally(() => {
+        if (active) setMonitorsLoading(false);
+      });
+
+    const intervalId = window.setInterval(() => {
+      void apiFetch<BackendMonitor[]>("/api/v1/monitors?limit=100")
+        .then((list) => {
+          if (!active) return;
+          setMonitors((prev) => {
+            const prevMap = new Map(prev.map((m) => [m.id, m]));
+            return list.map((bm) => toFrontendMonitor(bm, prevMap.get(bm.id)?.recentChecks ?? []));
+          });
+        })
+        .catch(() => {
+          // keep last state on background poll errors
+        });
+    }, 30_000);
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
+    };
+  }, [auth.isAuthenticated]);
+
   const toast = useCallback((text: string, tone: ToastNotice["tone"] = "neutral") => {
     const id = ++toastSeq.current;
     setToasts((prev) => [...prev, { id, text, tone }]);
@@ -815,148 +662,125 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const toggleMonitorPause = useCallback(
-    (id: string) => {
-      setMonitors((prev) =>
-        prev.map((m) => {
-          if (m.id !== id) return m;
-          if (m.status !== "paused") {
-            toast(`${m.name} paused`, "success");
-            return {
-              ...m,
-              status: "paused",
-              lastCheckAgo: "Paused just now",
-            };
-          }
-          const openForMonitor = incidents.filter(
-            (inc) => inc.monitorId === m.id && inc.state !== "resolved"
-          );
-          const resumedStatus: MonitorStatus = openForMonitor.some(
-            (inc) => inc.kind === "availability"
-          )
-            ? "down"
-            : openForMonitor.length > 0
-            ? "degraded"
-            : "up";
-          toast(`${m.name} resumed`, "success");
-          return {
-            ...m,
-            status: resumedStatus,
-            lastCheckAgo: "Just now",
-          };
-        })
+  const fetchMonitorChecks = useCallback(
+    async (
+      id: string,
+      page = 1,
+      limit = 20,
+    ): Promise<{ items: CheckRecord[]; pagination?: PaginationMeta }> => {
+      const res = await apiFetchWithMeta<BackendCheckResult[]>(
+        `/api/v1/monitors/${id}/checks?page=${page}&limit=${limit}`,
       );
+      return {
+        items: res.data.map(toCheckRecord),
+        pagination: res.pagination,
+      };
     },
-    [incidents, toast]
+    [],
+  );
+
+  const fetchMonitorDetail = useCallback(
+    async (id: string): Promise<Monitor> => {
+      const [bm, checksRes] = await Promise.all([
+        apiFetch<BackendMonitor>(`/api/v1/monitors/${id}`),
+        apiFetchWithMeta<BackendCheckResult[]>(`/api/v1/monitors/${id}/checks?page=1&limit=24`),
+      ]);
+      const checks = checksRes.data.map(toCheckRecord);
+      const mapped = toFrontendMonitor(bm, checks);
+      setMonitors((prev) => {
+        const exists = prev.some((m) => m.id === mapped.id);
+        return exists ? prev.map((m) => (m.id === mapped.id ? mapped : m)) : [mapped, ...prev];
+      });
+      return mapped;
+    },
+    [],
+  );
+
+  const toggleMonitorPause = useCallback(
+    async (id: string) => {
+      const existing = monitors.find((m) => m.id === id);
+      if (!existing) return;
+      const action = existing.status === "paused" ? "resume" : "pause";
+      try {
+        const updated = await apiFetch<BackendMonitor>(`/api/v1/monitors/${id}/${action}`, {
+          method: "POST",
+        });
+        const mapped = toFrontendMonitor(updated, existing.recentChecks);
+        setMonitors((prev) => prev.map((m) => (m.id === id ? mapped : m)));
+        toast(
+          action === "pause" ? `${mapped.name} paused` : `${mapped.name} resumed`,
+          "success",
+        );
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : "Failed to update monitor state", "warn");
+      }
+    },
+    [monitors, toast]
   );
 
   const createMonitor = useCallback(
-    (input: MonitorFormInput): Monitor => {
-      const slugBase = input.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
-      const id = `${slugBase || "monitor"}-${Math.floor(100 + (monitors.length + 1) * 7)}`;
-      const created: Monitor = {
-        id,
-        name: input.name.trim(),
-        url: input.url.trim(),
-        method: input.method,
-        status: "up",
-        latencyMs: 118,
-        avgLatencyMs: 118,
-        p95LatencyMs: 164,
-        uptime24h: "100%",
-        uptime7d: "100%",
-        uptime30d: "100%",
-        lastCheckAgo: "Just now",
-        expectedCodes: input.expectedCodes,
-        timeoutSec: input.timeoutSec,
-        intervalMin: input.intervalMin,
-        latencyThresholdMs: input.latencyThresholdMs,
-        failureThreshold: input.failureThreshold,
-        headers: input.headers,
-        bodyJson: input.bodyJson,
-        baselineVersion: 1,
-        latestVersion: 1,
-        schemaDiffs: [],
-        latencySeries: makeSeries(118, 164, monitors.length + 4),
-        uptimeBars: {
-          "24h": makeBars(24, []),
-          "7d": makeBars(28, []),
-          "30d": makeBars(30, []),
-        },
-        recentChecks: [
-          {
-            id: `chk-${Date.now()}`,
-            timestampUtc: new Date().toISOString().slice(11, 19),
-            status: "up",
-            httpCode: 200,
-            latencyMs: 118,
-            message: "Initial baseline v1 captured",
-            schemaVersion: 1,
-          },
-        ],
-      };
-      setMonitors((prev) => [created, ...prev]);
-      toast(`Monitor "${created.name}" saved`, "success");
-      return created;
-    },
-    [monitors.length, toast]
-  );
-
-  const updateMonitor = useCallback(
-    (id: string, input: MonitorFormInput) => {
-      setMonitors((prev) =>
-        prev.map((m) =>
-          m.id === id
-            ? {
-                ...m,
-                name: input.name.trim(),
-                url: input.url.trim(),
-                method: input.method,
-                expectedCodes: input.expectedCodes,
-                timeoutSec: input.timeoutSec,
-                intervalMin: input.intervalMin,
-                latencyThresholdMs: input.latencyThresholdMs,
-                failureThreshold: input.failureThreshold,
-                headers: input.headers,
-                bodyJson: input.bodyJson,
-              }
-            : m
-        )
-      );
-      toast(`Monitor "${input.name}" updated`, "success");
+    async (input: MonitorFormInput): Promise<Monitor> => {
+      const payload = buildMonitorPayload(input, false);
+      const created = await apiFetch<BackendMonitor>("/api/v1/monitors", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const mapped = toFrontendMonitor(created);
+      setMonitors((prev) => [mapped, ...prev]);
+      toast(`Monitor "${mapped.name}" saved`, "success");
+      return mapped;
     },
     [toast]
   );
 
+  const updateMonitor = useCallback(
+    async (id: string, input: MonitorFormInput): Promise<Monitor> => {
+      const payload = buildMonitorPayload(input, true);
+      const updated = await apiFetch<BackendMonitor>(`/api/v1/monitors/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      const existing = monitors.find((m) => m.id === id);
+      const mapped = toFrontendMonitor(updated, existing?.recentChecks ?? []);
+      setMonitors((prev) => prev.map((m) => (m.id === id ? mapped : m)));
+      toast(`Monitor "${mapped.name}" updated`, "success");
+      return mapped;
+    },
+    [monitors, toast]
+  );
+
   const deleteMonitor = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      await apiFetch<{ id: string; deleted: boolean }>(`/api/v1/monitors/${id}`, {
+        method: "DELETE",
+      });
       setMonitors((prev) => prev.filter((m) => m.id !== id));
-      toast("Monitor deleted");
+      toast("Monitor deleted", "success");
     },
     [toast]
   );
 
   const runTestCheck = useCallback(async (input: MonitorFormInput): Promise<CheckRecord> => {
-    await new Promise((resolve) => window.setTimeout(resolve, 420));
-    const codes = input.expectedCodes
-      .split(",")
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isFinite(n));
-    const expectedCode = codes[0] ?? 200;
-    const isHttps = /^https?:\/\//i.test(input.url.trim());
-    const simulatedMs = Math.max(48, Math.min(input.latencyThresholdMs - 40, 142));
+    const payload = buildMonitorPayload(input, false);
+    const res = await apiFetch<BackendTestCheckResult>("/api/v1/monitors/test", {
+      method: "POST",
+      body: JSON.stringify({
+        url: payload.url,
+        method: payload.method,
+        headers: payload.headers,
+        body: payload.body,
+        expectedStatuses: payload.expectedStatuses,
+        timeoutMs: payload.timeoutMs,
+        latencyThresholdMs: payload.latencyThresholdMs,
+      }),
+    });
     return {
       id: `test-${Date.now()}`,
-      timestampUtc: new Date().toISOString().slice(11, 19),
-      status: isHttps ? "up" : "down",
-      httpCode: isHttps ? expectedCode : 400,
-      latencyMs: isHttps ? simulatedMs : null,
-      message: isHttps
-        ? `${input.method} ${input.url.trim()} returned HTTP ${expectedCode} in ${simulatedMs} ms · Schema valid`
-        : "Invalid URL scheme — expected http:// or https://",
+      timestampUtc: new Date(res.checkedAt).toISOString().slice(11, 19),
+      status: res.outcome === "UP" ? "up" : res.outcome === "DEGRADED" ? "degraded" : "down",
+      httpCode: res.statusCode,
+      latencyMs: res.latencyMs,
+      message: res.message,
       schemaVersion: 1,
     };
   }, []);
@@ -1237,6 +1061,8 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       user,
       sessionReady: !auth.isLoading,
       sessionsLoading,
+      monitorsLoading,
+      monitorsError,
       theme,
       setTheme,
       monitors,
@@ -1245,6 +1071,9 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       sessions,
       toasts,
       toast,
+      refreshMonitors,
+      fetchMonitorDetail,
+      fetchMonitorChecks,
       toggleMonitorPause,
       createMonitor,
       updateMonitor,
@@ -1275,8 +1104,13 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       deleteAccount,
       deleteMonitor,
       exportWorkspaceJson,
+      fetchMonitorChecks,
+      fetchMonitorDetail,
       incidents,
       monitors,
+      monitorsError,
+      monitorsLoading,
+      refreshMonitors,
       refreshSessions,
       removeChannel,
       resolveIncident,

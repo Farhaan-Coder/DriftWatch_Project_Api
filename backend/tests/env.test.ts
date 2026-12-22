@@ -68,4 +68,24 @@ describe("backend env validation", () => {
       }),
     ).toThrow(/Invalid backend environment configuration/);
   });
+
+  it("refuses ALLOW_PRIVATE_TARGETS=true in production but allows it in development/test", () => {
+    const defaultEnv = parseEnv(VALID_BASE_ENV);
+    expect(defaultEnv.ALLOW_PRIVATE_TARGETS).toBe(false);
+
+    const devEnv = parseEnv({
+      ...VALID_BASE_ENV,
+      NODE_ENV: "development",
+      ALLOW_PRIVATE_TARGETS: "true",
+    });
+    expect(devEnv.ALLOW_PRIVATE_TARGETS).toBe(true);
+
+    expect(() =>
+      parseEnv({
+        ...VALID_BASE_ENV,
+        NODE_ENV: "production",
+        ALLOW_PRIVATE_TARGETS: "true",
+      }),
+    ).toThrow(/Invalid backend environment configuration/);
+  });
 });

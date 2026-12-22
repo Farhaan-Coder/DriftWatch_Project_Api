@@ -722,21 +722,33 @@ export function OverviewView() {
 
       {/* Middle grid: Checkout latency (7 cols) + Open incidents (5 cols) */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <Land i={4} label="Checkout latency" className="dw-pane p-6 xl:col-span-7">
-          {primaryMonitor && (
+        <Land i={4} label="Monitor latency" className="dw-pane p-6 xl:col-span-7">
+          {primaryMonitor && primaryMonitor.latencySeries.length > 0 ? (
             <LatencyAreaChart
               series={primaryMonitor.latencySeries}
               thresholdMs={primaryMonitor.latencyThresholdMs}
               avgMs={primaryMonitor.avgLatencyMs}
               p95Ms={primaryMonitor.p95LatencyMs}
-              title={
-                primaryMonitor.id === "checkout-api"
-                  ? "Checkout latency"
-                  : `${primaryMonitor.name} latency`
-              }
+              title={`${primaryMonitor.name} latency`}
               sub={`Last 24 hours · checks every ${primaryMonitor.intervalMin} min`}
               onDetails={() => router.push(`/monitors/${primaryMonitor.id}`)}
             />
+          ) : (
+            <div className="flex h-full flex-col justify-between gap-4">
+              <div>
+                <h2 className="text-[16px] font-semibold tracking-[-0.015em]">
+                  {primaryMonitor ? `${primaryMonitor.name} latency` : "Latency overview"}
+                </h2>
+                <p className="dw-muted mt-0.5 text-[12.5px]">
+                  Response time samples appear once scheduled checks complete.
+                </p>
+              </div>
+              <div className="dw-well rounded-[16px] p-6 text-center text-[13px] dw-muted">
+                {primaryMonitor
+                  ? `Waiting for first check on ${primaryMonitor.name}.`
+                  : "Add a monitor to start collecting latency samples."}
+              </div>
+            </div>
           )}
         </Land>
 
@@ -821,7 +833,14 @@ export function OverviewView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cb-line)] text-[13.5px]">
-                {featuredMonitors.map((m) => (
+                {featuredMonitors.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-[13px] dw-muted">
+                      No monitors configured yet. Click &ldquo;Add monitor&rdquo; to create one.
+                    </td>
+                  </tr>
+                ) : (
+                  featuredMonitors.map((m) => (
                   <tr
                     key={m.id}
                     onClick={() => router.push(`/monitors/${m.id}`)}
@@ -862,7 +881,8 @@ export function OverviewView() {
                       {m.lastCheckAgo}
                     </td>
                   </tr>
-                ))}
+                  ))
+                )}
               </tbody>
             </table>
           </div>

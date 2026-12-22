@@ -53,7 +53,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     environment:
-      NODE_ENV: production
+      NODE_ENV: ${NODE_ENV:-production}
       PORT: 4000
       DATABASE_URL: postgresql://${POSTGRES_USER:-driftwatch}:${POSTGRES_PASSWORD:-driftwatch}@postgres:5432/${POSTGRES_DB:-driftwatch}?schema=public
       REDIS_URL: redis://redis:6379
@@ -71,6 +71,7 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-}
+      ALLOW_PRIVATE_TARGETS: ${ALLOW_PRIVATE_TARGETS:-false}
     ports:
       - "4000:4000"
     depends_on:
@@ -87,7 +88,7 @@ services:
       dockerfile: Dockerfile
     command: ["node", "dist/worker.js"]
     environment:
-      NODE_ENV: production
+      NODE_ENV: ${NODE_ENV:-production}
       DATABASE_URL: postgresql://${POSTGRES_USER:-driftwatch}:${POSTGRES_PASSWORD:-driftwatch}@postgres:5432/${POSTGRES_DB:-driftwatch}?schema=public
       REDIS_URL: redis://redis:6379
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local-dev-access-secret-change-in-production-32chars}
@@ -98,6 +99,7 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: 1025
       EMAIL_FROM: ${EMAIL_FROM:-alerts@driftwatch.local}
+      ALLOW_PRIVATE_TARGETS: ${ALLOW_PRIVATE_TARGETS:-false}
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,6 +122,18 @@ services:
       - "3000:3000"
     depends_on:
       - api
+
+  mock-target:
+    image: node:22-alpine
+    profiles: ["dev"]
+    command: ["node", "/app/mock-target.mjs"]
+    environment:
+      PORT: 80
+      MOCK_TARGET_MODE: ${MOCK_TARGET_MODE:-200}
+    volumes:
+      - ./docker/mock-target.mjs:/app/mock-target.mjs:ro
+    ports:
+      - "4080:80"
 
 volumes:
   postgres_data:
