@@ -28,9 +28,10 @@ const publicUserSchema = {
     name: { type: "string", example: "Alex Rivera" },
     email: { type: "string", format: "email", example: "alex@example.com" },
     githubConnected: { type: "boolean", example: false },
+    googleConnected: { type: "boolean", example: false },
     createdAt: { type: "string", format: "date-time" },
   },
-  required: ["id", "name", "email", "githubConnected", "createdAt"],
+  required: ["id", "name", "email", "githubConnected", "googleConnected", "createdAt"],
 } as const;
 
 const authResponse = {
@@ -219,7 +220,10 @@ export const openApiSpec = {
                     success: { type: "boolean", example: true },
                     data: {
                       type: "object",
-                      properties: { github: { type: "boolean", example: false } },
+                      properties: {
+                        github: { type: "boolean", example: false },
+                        google: { type: "boolean", example: false },
+                      },
                     },
                   },
                 },
@@ -252,6 +256,32 @@ export const openApiSpec = {
           "302": { description: "Sets SameSite=Strict refreshToken cookie and redirects to CLIENT_URL/dashboard" },
           "401": { description: "Invalid OAuth state or code", content: { "application/json": { schema: errorResponse } } },
           "404": { description: "GitHub OAuth not configured", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/auth/google": {
+      get: {
+        tags: ["Auth"],
+        summary: "Start Google OAuth flow",
+        description: "Sets a random state cookie and redirects to Google when OAuth env vars are configured.",
+        responses: {
+          "302": { description: "Redirects to Google authorize page" },
+          "404": { description: "Google OAuth not configured", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/auth/google/callback": {
+      get: {
+        tags: ["Auth"],
+        summary: "Complete Google OAuth flow",
+        parameters: [
+          { name: "code", in: "query", required: true, schema: { type: "string" } },
+          { name: "state", in: "query", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "302": { description: "Sets SameSite=Strict refreshToken cookie and redirects to CLIENT_URL/dashboard" },
+          "401": { description: "Invalid OAuth state or code", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Google OAuth not configured", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },

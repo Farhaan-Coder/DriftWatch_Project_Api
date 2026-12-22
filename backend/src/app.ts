@@ -16,7 +16,9 @@ import { createAuthRouter } from "./modules/auth/auth.routes";
 import {
   createAuthService,
   defaultGitHubOAuthClient,
+  defaultGoogleOAuthClient,
   type GitHubOAuthClient,
+  type GoogleOAuthClient,
 } from "./modules/auth/auth.service";
 import { createUsersController } from "./modules/users/users.controller";
 import { createUsersRouter } from "./modules/users/users.routes";
@@ -30,6 +32,7 @@ export interface AppDependencies {
   env?: Env;
   prisma?: PrismaClient;
   githubOAuthClient?: GitHubOAuthClient;
+  googleOAuthClient?: GoogleOAuthClient;
   authRateLimitMax?: number;
 }
 
@@ -55,6 +58,7 @@ export function createApp(deps: AppDependencies = {}): Express {
     lazyPrisma,
     env,
     deps.githubOAuthClient ?? defaultGitHubOAuthClient,
+    deps.googleOAuthClient ?? defaultGoogleOAuthClient,
   );
   const authController = createAuthController(authService, env);
   const usersService = createUsersService(lazyPrisma);

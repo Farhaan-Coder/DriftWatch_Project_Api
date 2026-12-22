@@ -726,8 +726,13 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       name: auth.user.name,
       email: auth.user.email,
       githubConnected: auth.user.githubConnected,
+      googleConnected: auth.user.googleConnected,
       createdAt: auth.user.createdAt,
-      provider: auth.user.githubConnected ? "github" : "password",
+      provider: auth.user.googleConnected
+        ? "google"
+        : auth.user.githubConnected
+          ? "github"
+          : "password",
     };
   }, [auth.user]);
 

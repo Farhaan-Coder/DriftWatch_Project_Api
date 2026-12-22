@@ -41,6 +41,10 @@ export const envSchema = z.object({
   GITHUB_CLIENT_SECRET: optionalNonEmptyString,
   GITHUB_CALLBACK_URL: optionalUrl,
 
+  GOOGLE_CLIENT_ID: optionalNonEmptyString,
+  GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
+  GOOGLE_CALLBACK_URL: optionalUrl,
+
   SENTRY_DSN: optionalUrl,
 });
 
@@ -58,6 +62,12 @@ export function parseEnv(raw: Record<string, string | undefined>): Env {
 export function isGithubOAuthEnabled(config: Env): boolean {
   return Boolean(
     config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET && config.GITHUB_CALLBACK_URL,
+  );
+}
+
+export function isGoogleOAuthEnabled(config: Env): boolean {
+  return Boolean(
+    config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.GOOGLE_CALLBACK_URL,
   );
 }
 

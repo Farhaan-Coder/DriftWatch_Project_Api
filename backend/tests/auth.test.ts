@@ -5,7 +5,7 @@ import type { PrismaClient } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { parseEnv } from "../src/config/env";
-import type { GitHubOAuthClient } from "../src/modules/auth/auth.service";
+import type { GitHubOAuthClient, GoogleOAuthClient } from "../src/modules/auth/auth.service";
 
 interface InMemoryUser {
   id: string;
@@ -13,6 +13,7 @@ interface InMemoryUser {
   email: string;
   passwordHash: string | null;
   githubId: string | null;
+  googleId: string | null;
   failedLogins: number;
   lockedUntil: Date | null;
   createdAt: Date;
@@ -47,16 +48,17 @@ function createInMemoryPrisma() {
 
   const client = {
     user: {
-      async findUnique({ where, select }: { where: { id?: string; email?: string; githubId?: string }; select?: Record<string, boolean> }) {
+      async findUnique({ where, select }: { where: { id?: string; email?: string; githubId?: string; googleId?: string }; select?: Record<string, boolean> }) {
         const found = users.find(
           (u) =>
             (where.id !== undefined && u.id === where.id) ||
             (where.email !== undefined && u.email === where.email) ||
-            (where.githubId !== undefined && u.githubId === where.githubId),
+            (where.githubId !== undefined && u.githubId === where.githubId) ||
+            (where.googleId !== undefined && u.googleId === where.googleId),
         );
         return found ? pick(found, select) : null;
       },
-      async create({ data }: { data: { name: string; email: string; passwordHash?: string | null; githubId?: string | null } }) {
+      async create({ data }: { data: { name: string; email: string; passwordHash?: string | null; githubId?: string | null; googleId?: string | null } }) {
         const now = new Date();
         const user: InMemoryUser = {
           id: `usr_${crypto.randomUUID().slice(0, 8)}`,
@@ -64,6 +66,7 @@ function createInMemoryPrisma() {
           email: data.email,
           passwordHash: data.passwordHash ?? null,
           githubId: data.githubId ?? null,
+          googleId: data.googleId ?? null,
           failedLogins: 0,
           lockedUntil: null,
           createdAt: now,
@@ -434,9 +437,12 @@ describe("Phase 2 Authentication & Users API", () => {
     const providersDisabled = await request(disabledApp).get("/api/v1/auth/providers");
     expect(providersDisabled.status).toBe(200);
     expect(providersDisabled.body.data.github).toBe(false);
+    expect(providersDisabled.body.data.google).toBe(false);
 
     const startDisabled = await request(disabledApp).get("/api/v1/auth/github");
     expect(startDisabled.status).toBe(404);
+    const startGoogleDisabled = await request(disabledApp).get("/api/v1/auth/google");
+    expect(startGoogleDisabled.status).toBe(404);
 
     // Enabled when env vars are configured
     const oauthEnv = parseEnv({
@@ -505,5 +511,84 @@ describe("Phase 2 Authentication & Users API", () => {
     expect(refreshRes.status).toBe(200);
     expect(refreshRes.body.data.user.email).toBe("octo@github.dev");
     expect(refreshRes.body.data.user.githubConnected).toBe(true);
+    expect(refreshRes.body.data.user.googleConnected).toBe(false);
+  });
+
+  it("enables Google OAuth only when configured, validates state, and issues working refresh cookie on redirect", async () => {
+    const { prisma } = createInMemoryPrisma();
+
+    const oauthEnv = parseEnv({
+      NODE_ENV: "test",
+      PORT: "4000",
+      DATABASE_URL: "postgresql://driftwatch:driftwatch@localhost:5433/driftwatch",
+      REDIS_URL: "redis://localhost:6379",
+      JWT_ACCESS_SECRET: "a".repeat(32),
+      JWT_REFRESH_SECRET: "b".repeat(32),
+      ENCRYPTION_KEY: crypto.randomBytes(32).toString("hex"),
+      CLIENT_URL: "http://localhost:3000",
+      CORS_ORIGINS: "http://localhost:3000",
+      GOOGLE_CLIENT_ID: "google_client_id",
+      GOOGLE_CLIENT_SECRET: "google_client_secret",
+      GOOGLE_CALLBACK_URL: "http://localhost:3000/api/v1/auth/google/callback",
+    });
+
+    const mockGoogleClient: GoogleOAuthClient = {
+      async exchangeCodeForProfile(code) {
+        expect(code).toBe("google_auth_code");
+        return { id: "google-sub-123", name: "Ada Google", email: "ada@gmail.com" };
+      },
+    };
+
+    const oauthApp = createApp({
+      env: oauthEnv,
+      prisma,
+      googleOAuthClient: mockGoogleClient,
+      checkDb: async () => true,
+      checkRedis: async () => true,
+    });
+
+    const providersEnabled = await request(oauthApp).get("/api/v1/auth/providers");
+    expect(providersEnabled.body.data.google).toBe(true);
+    expect(providersEnabled.body.data.github).toBe(false);
+
+    const startRes = await request(oauthApp).get("/api/v1/auth/google");
+    expect(startRes.status).toBe(302);
+    expect(startRes.headers.location).toContain("https://accounts.google.com/o/oauth2/v2/auth");
+
+    const stateCookie = extractCookie(
+      startRes.headers["set-cookie"] as unknown as string[],
+      "google_oauth_state",
+    );
+    const state = stateCookie.split("=")[1];
+
+    const badCallback = await request(oauthApp)
+      .get("/api/v1/auth/google/callback?code=google_auth_code&state=tampered")
+      .set("Cookie", stateCookie);
+    expect(badCallback.status).toBe(401);
+
+    const okCallback = await request(oauthApp)
+      .get(`/api/v1/auth/google/callback?code=google_auth_code&state=${state}`)
+      .set("Cookie", stateCookie);
+    expect(okCallback.status).toBe(302);
+    expect(okCallback.headers.location).toBe("http://localhost:3000/dashboard");
+
+    const refreshCookie = extractCookie(
+      okCallback.headers["set-cookie"] as unknown as string[],
+      "refreshToken",
+    );
+    const refreshRes = await request(oauthApp)
+      .post("/api/v1/auth/refresh")
+      .set("Cookie", refreshCookie);
+    expect(refreshRes.status).toBe(200);
+    expect(refreshRes.body.data.user.email).toBe("ada@gmail.com");
+    expect(refreshRes.body.data.user.googleConnected).toBe(true);
+    expect(refreshRes.body.data.user.githubConnected).toBe(false);
+
+    // Password login on Google-only account returns helpful hint
+    const passwordAttempt = await request(oauthApp)
+      .post("/api/v1/auth/login")
+      .send({ email: "ada@gmail.com", password: "SomePassword123!" });
+    expect(passwordAttempt.status).toBe(401);
+    expect(passwordAttempt.body.error.message).toContain("Google");
   });
 });

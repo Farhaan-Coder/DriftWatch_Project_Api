@@ -54,6 +54,7 @@ model User {
   email        String    @unique
   passwordHash String?
   githubId     String?   @unique
+  googleId     String?   @unique
   failedLogins Int       @default(0)
   lockedUntil  DateTime?
   createdAt    DateTime  @default(now())

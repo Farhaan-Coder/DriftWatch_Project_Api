@@ -3,8 +3,8 @@ import { rateLimit } from "express-rate-limit";
 import { validate } from "../../middleware/validate";
 import { AppError } from "../../utils/errors";
 import {
-  githubCallbackQuerySchema,
   loginSchema,
+  oauthCallbackQuerySchema,
   registerSchema,
 } from "./auth.schema";
 import type { createAuthController } from "./auth.controller";
@@ -40,8 +40,15 @@ export function createAuthRouter(
   router.get(
     "/github/callback",
     authRateLimiter,
-    validate({ query: githubCallbackQuerySchema }),
+    validate({ query: oauthCallbackQuerySchema }),
     controller.githubCallback,
+  );
+  router.get("/google", authRateLimiter, controller.googleStart);
+  router.get(
+    "/google/callback",
+    authRateLimiter,
+    validate({ query: oauthCallbackQuerySchema }),
+    controller.googleCallback,
   );
 
   return router;

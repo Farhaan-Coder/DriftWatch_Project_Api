@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 import type { PrismaClient, User } from "@prisma/client";
 import type { Env } from "../../config/env";
-import { isGithubOAuthEnabled } from "../../config/env";
+import { isGithubOAuthEnabled, isGoogleOAuthEnabled } from "../../config/env";
 import { AppError } from "../../utils/errors";
 import {
   hashToken,
@@ -26,6 +26,7 @@ export interface PublicUser {
   name: string;
   email: string;
   githubConnected: boolean;
+  googleConnected: boolean;
   createdAt: Date;
 }
 
@@ -35,14 +36,21 @@ export interface AuthResult {
   user: PublicUser;
 }
 
-export interface GitHubProfile {
+export interface OAuthProfile {
   id: string;
   name: string;
   email: string;
 }
 
+export type GitHubProfile = OAuthProfile;
+export type GoogleProfile = OAuthProfile;
+
 export interface GitHubOAuthClient {
   exchangeCodeForProfile(code: string, env: Env): Promise<GitHubProfile>;
+}
+
+export interface GoogleOAuthClient {
+  exchangeCodeForProfile(code: string, env: Env): Promise<GoogleProfile>;
 }
 
 export const defaultGitHubOAuthClient: GitHubOAuthClient = {
@@ -131,12 +139,80 @@ export const defaultGitHubOAuthClient: GitHubOAuthClient = {
   },
 };
 
+export const defaultGoogleOAuthClient: GoogleOAuthClient = {
+  async exchangeCodeForProfile(code: string, env: Env): Promise<GoogleProfile> {
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_CALLBACK_URL) {
+      throw new AppError(404, "NOT_FOUND", "Google OAuth is not configured");
+    }
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        code,
+        redirect_uri: env.GOOGLE_CALLBACK_URL,
+        grant_type: "authorization_code",
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!tokenRes.ok) {
+      throw new AppError(401, "UNAUTHORIZED", "Failed to exchange Google authorization code");
+    }
+
+    const tokenJson = (await tokenRes.json()) as { access_token?: string; error?: string };
+    if (!tokenJson.access_token) {
+      throw new AppError(401, "UNAUTHORIZED", "Google authorization code rejected");
+    }
+
+    const userRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: {
+        Authorization: `Bearer ${tokenJson.access_token}`,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!userRes.ok) {
+      throw new AppError(401, "UNAUTHORIZED", "Failed to fetch Google user profile");
+    }
+
+    const googleUser = (await userRes.json()) as {
+      sub?: string;
+      name?: string;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    if (!googleUser.sub || !googleUser.email || googleUser.email_verified !== true) {
+      throw new AppError(
+        400,
+        "INVALID_REQUEST",
+        "A verified email address on your Google account is required",
+      );
+    }
+
+    const normalizedEmail = googleUser.email.trim().toLowerCase();
+    return {
+      id: String(googleUser.sub),
+      name: (googleUser.name || normalizedEmail.split("@")[0]).trim(),
+      email: normalizedEmail,
+    };
+  },
+};
+
 function toPublicUser(user: User): PublicUser {
   return {
     id: user.id,
     name: user.name,
     email: user.email,
     githubConnected: Boolean(user.githubId),
+    googleConnected: Boolean(user.googleId),
     createdAt: user.createdAt,
   };
 }
@@ -145,6 +221,7 @@ export function createAuthService(
   prisma: PrismaClient,
   env: Env,
   githubClient: GitHubOAuthClient = defaultGitHubOAuthClient,
+  googleClient: GoogleOAuthClient = defaultGoogleOAuthClient,
 ) {
   async function createSessionForUser(user: User, userAgent?: string): Promise<AuthResult> {
     const familyId = crypto.randomUUID();
@@ -250,10 +327,15 @@ export function createAuthService(
 
       if (!user.passwordHash) {
         await bcrypt.compare(input.password, DUMMY_BCRYPT_HASH);
+        const providers: string[] = [];
+        if (user.githubId) providers.push("GitHub");
+        if (user.googleId) providers.push("Google");
+        const providerHint =
+          providers.length > 0 ? providers.join(" or ") : "OAuth";
         throw new AppError(
           401,
           "UNAUTHORIZED",
-          "This account uses GitHub sign-in. Please continue with GitHub.",
+          `This account uses ${providerHint} sign-in. Please continue with ${providerHint}.`,
         );
       }
 
@@ -385,8 +467,11 @@ export function createAuthService(
       });
     },
 
-    getProviders(): { github: boolean } {
-      return { github: isGithubOAuthEnabled(env) };
+    getProviders(): { github: boolean; google: boolean } {
+      return {
+        github: isGithubOAuthEnabled(env),
+        google: isGoogleOAuthEnabled(env),
+      };
     },
 
     buildGitHubAuthorizeUrl(): { url: string; state: string } {
@@ -408,6 +493,27 @@ export function createAuthService(
       };
     },
 
+    buildGoogleAuthorizeUrl(): { url: string; state: string } {
+      if (!isGoogleOAuthEnabled(env) || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CALLBACK_URL) {
+        throw new AppError(404, "NOT_FOUND", "Google OAuth is not configured");
+      }
+
+      const state = crypto.randomBytes(32).toString("hex");
+      const params = new URLSearchParams({
+        client_id: env.GOOGLE_CLIENT_ID,
+        redirect_uri: env.GOOGLE_CALLBACK_URL,
+        response_type: "code",
+        scope: "openid email profile",
+        state,
+        prompt: "select_account",
+      });
+
+      return {
+        url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        state,
+      };
+    },
+
     async completeGitHubOAuth(
       code: string,
       state: string,
@@ -423,27 +529,55 @@ export function createAuthService(
       }
 
       const profile = await githubClient.exchangeCodeForProfile(code, env);
+      return completeOAuthSession("githubId", profile, userAgent);
+    },
 
-      let user = await prisma.user.findUnique({ where: { githubId: profile.id } });
-      if (!user) {
-        const byEmail = await prisma.user.findUnique({ where: { email: profile.email } });
-        if (byEmail) {
-          user = await prisma.user.update({
-            where: { id: byEmail.id },
-            data: { githubId: profile.id },
-          });
-        } else {
-          user = await prisma.user.create({
-            data: {
-              name: profile.name,
-              email: profile.email,
-              githubId: profile.id,
-            },
-          });
-        }
+    async completeGoogleOAuth(
+      code: string,
+      state: string,
+      expectedState: string | undefined,
+      userAgent?: string,
+    ): Promise<AuthResult> {
+      if (!isGoogleOAuthEnabled(env)) {
+        throw new AppError(404, "NOT_FOUND", "Google OAuth is not configured");
       }
 
-      return createSessionForUser(user, userAgent);
+      if (!expectedState || !constantTimeEqual(state, expectedState)) {
+        throw new AppError(401, "UNAUTHORIZED", "Invalid OAuth state");
+      }
+
+      const profile = await googleClient.exchangeCodeForProfile(code, env);
+      return completeOAuthSession("googleId", profile, userAgent);
     },
   };
+
+  async function completeOAuthSession(
+    providerField: "githubId" | "googleId",
+    profile: OAuthProfile,
+    userAgent?: string,
+  ): Promise<AuthResult> {
+    let user = await prisma.user.findUnique({
+      where: providerField === "githubId" ? { githubId: profile.id } : { googleId: profile.id },
+    });
+
+    if (!user) {
+      const byEmail = await prisma.user.findUnique({ where: { email: profile.email } });
+      if (byEmail) {
+        user = await prisma.user.update({
+          where: { id: byEmail.id },
+          data: { [providerField]: profile.id },
+        });
+      } else {
+        user = await prisma.user.create({
+          data: {
+            name: profile.name,
+            email: profile.email,
+            [providerField]: profile.id,
+          },
+        });
+      }
+    }
+
+    return createSessionForUser(user, userAgent);
+  }
 }

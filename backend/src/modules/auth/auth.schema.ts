@@ -28,11 +28,14 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required").max(128),
 });
 
-export const githubCallbackQuerySchema = z.object({
+export const oauthCallbackQuerySchema = z.object({
   code: z.string().min(1, "Authorization code is required"),
   state: z.string().min(1, "OAuth state is required"),
 });
 
+export const githubCallbackQuerySchema = oauthCallbackQuerySchema;
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
-export type GithubCallbackQuery = z.infer<typeof githubCallbackQuerySchema>;
+export type OAuthCallbackQuery = z.infer<typeof oauthCallbackQuerySchema>;
+export type GithubCallbackQuery = OAuthCallbackQuery;

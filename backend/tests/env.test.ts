@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { getCorsOrigins, isGithubOAuthEnabled, parseEnv } from "../src/config/env";
+import {
+  getCorsOrigins,
+  isGithubOAuthEnabled,
+  isGoogleOAuthEnabled,
+  parseEnv,
+} from "../src/config/env";
 
 const VALID_BASE_ENV: Record<string, string> = {
   NODE_ENV: "test",
@@ -23,22 +28,29 @@ describe("backend env validation", () => {
       "https://driftwatch.example.com",
     ]);
     expect(isGithubOAuthEnabled(env)).toBe(false);
+    expect(isGoogleOAuthEnabled(env)).toBe(false);
   });
 
-  it("enables GitHub OAuth only when all three GitHub env vars are configured", () => {
+  it("enables GitHub and Google OAuth only when all three env vars are configured", () => {
     const partial = parseEnv({
       ...VALID_BASE_ENV,
       GITHUB_CLIENT_ID: "gh_id",
+      GOOGLE_CLIENT_ID: "google_id",
     });
     expect(isGithubOAuthEnabled(partial)).toBe(false);
+    expect(isGoogleOAuthEnabled(partial)).toBe(false);
 
     const complete = parseEnv({
       ...VALID_BASE_ENV,
       GITHUB_CLIENT_ID: "gh_id",
       GITHUB_CLIENT_SECRET: "gh_secret",
       GITHUB_CALLBACK_URL: "http://localhost:3000/api/v1/auth/github/callback",
+      GOOGLE_CLIENT_ID: "google_id",
+      GOOGLE_CLIENT_SECRET: "google_secret",
+      GOOGLE_CALLBACK_URL: "http://localhost:3000/api/v1/auth/google/callback",
     });
     expect(isGithubOAuthEnabled(complete)).toBe(true);
+    expect(isGoogleOAuthEnabled(complete)).toBe(true);
   });
 
   it("rejects short JWT secrets and malformed ENCRYPTION_KEY", () => {

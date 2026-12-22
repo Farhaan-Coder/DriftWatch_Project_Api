@@ -7,6 +7,7 @@ import type { createAuthService } from "./auth.service";
 
 export const REFRESH_COOKIE_NAME = "refreshToken";
 export const OAUTH_STATE_COOKIE_NAME = "oauth_state";
+export const GOOGLE_OAUTH_STATE_COOKIE_NAME = "google_oauth_state";
 
 export const REFRESH_COOKIE_CLEAR_OPTIONS: CookieOptions = {
   httpOnly: true,
@@ -20,17 +21,33 @@ export const REFRESH_COOKIE_OPTIONS: CookieOptions = {
   maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000,
 };
 
-export const OAUTH_STATE_COOKIE_CLEAR_OPTIONS: CookieOptions = {
-  httpOnly: true,
-  secure: true,
-  sameSite: "lax",
-  path: "/api/v1/auth/github",
-};
+function oauthStateCookieOptions(path: string, includeMaxAge = false): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path,
+    ...(includeMaxAge ? { maxAge: 10 * 60 * 1000 } : {}),
+  };
+}
 
-export const OAUTH_STATE_COOKIE_OPTIONS: CookieOptions = {
-  ...OAUTH_STATE_COOKIE_CLEAR_OPTIONS,
-  maxAge: 10 * 60 * 1000,
-};
+export const OAUTH_STATE_COOKIE_CLEAR_OPTIONS: CookieOptions = oauthStateCookieOptions(
+  "/api/v1/auth/github",
+);
+
+export const OAUTH_STATE_COOKIE_OPTIONS: CookieOptions = oauthStateCookieOptions(
+  "/api/v1/auth/github",
+  true,
+);
+
+export const GOOGLE_OAUTH_STATE_COOKIE_CLEAR_OPTIONS: CookieOptions = oauthStateCookieOptions(
+  "/api/v1/auth/google",
+);
+
+export const GOOGLE_OAUTH_STATE_COOKIE_OPTIONS: CookieOptions = oauthStateCookieOptions(
+  "/api/v1/auth/google",
+  true,
+);
 
 type AuthService = ReturnType<typeof createAuthService>;
 
@@ -110,6 +127,37 @@ export function createAuthController(authService: AuthService, env: Env) {
 
         const query = (res.locals.validated as { query: { code: string; state: string } }).query;
         const result = await authService.completeGitHubOAuth(
+          query.code,
+          query.state,
+          expectedState,
+          req.get("user-agent"),
+        );
+
+        // Set SameSite=Strict refresh cookie on the 302 redirect back to same-origin CLIENT_URL.
+        res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, REFRESH_COOKIE_OPTIONS);
+        res.redirect(302, `${env.CLIENT_URL}/dashboard`);
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    googleStart: (_req: Request, res: Response, next: NextFunction): void => {
+      try {
+        const { url, state } = authService.buildGoogleAuthorizeUrl();
+        res.cookie(GOOGLE_OAUTH_STATE_COOKIE_NAME, state, GOOGLE_OAUTH_STATE_COOKIE_OPTIONS);
+        res.redirect(302, url);
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    googleCallback: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const expectedState = req.cookies?.[GOOGLE_OAUTH_STATE_COOKIE_NAME] as string | undefined;
+        res.clearCookie(GOOGLE_OAUTH_STATE_COOKIE_NAME, GOOGLE_OAUTH_STATE_COOKIE_CLEAR_OPTIONS);
+
+        const query = (res.locals.validated as { query: { code: string; state: string } }).query;
+        const result = await authService.completeGoogleOAuth(
           query.code,
           query.state,
           expectedState,

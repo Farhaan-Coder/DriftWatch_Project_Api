@@ -5,6 +5,7 @@ export interface AuthUser {
   name: string;
   email: string;
   githubConnected: boolean;
+  googleConnected: boolean;
   createdAt: string;
 }
 

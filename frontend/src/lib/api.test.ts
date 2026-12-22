@@ -28,6 +28,7 @@ describe("tokenStore and single-flight refresh", () => {
               name: "Alex Rivera",
               email: "alex@example.com",
               githubConnected: false,
+              googleConnected: false,
               createdAt: "2026-12-22T00:00:00.000Z",
             },
           },

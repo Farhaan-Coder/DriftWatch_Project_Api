@@ -115,6 +115,7 @@ export interface SessionUser {
   name: string;
   email: string;
   githubConnected?: boolean;
+  googleConnected?: boolean;
   createdAt?: string;
   provider?: string;
 }
