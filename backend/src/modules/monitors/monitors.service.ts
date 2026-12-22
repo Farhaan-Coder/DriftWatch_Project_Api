@@ -13,6 +13,8 @@ import type {
   TestMonitorInput,
   UpdateMonitorInput,
 } from "./monitors.schema";
+import type { StatsRange } from "./stats.schema";
+import { computeMonitorStats } from "./stats.service";
 
 export const MAX_MONITORS_PER_USER = 50;
 const MASK_VALUE = "••••••••";
@@ -404,6 +406,10 @@ export function createMonitorsService(
           totalPages,
         },
       };
+    },
+
+    async getMonitorStats(userId: string, monitorId: string, range: StatsRange) {
+      return computeMonitorStats(prisma, userId, monitorId, range);
     },
   };
 }

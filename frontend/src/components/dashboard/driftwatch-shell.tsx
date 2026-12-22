@@ -374,8 +374,6 @@ export function DriftWatchShell({ children }: { children: ReactNode }) {
 
                 <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
                   <Plus size={13} className="dw-faint hidden shrink-0 sm:inline-block" />
-                  <span className="dw-muted truncate">Workspace</span>
-                  <span className="dw-faint">/</span>
                   <span className="truncate font-semibold">{activeLabel}</span>
                 </div>
               </div>

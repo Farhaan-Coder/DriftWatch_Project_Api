@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Edit3,
   Lock,
@@ -16,11 +17,12 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { ApiError } from "@/lib/api";
+import { ApiError, type PaginationMeta } from "@/lib/api";
 import { useDriftWatch } from "@/features/driftwatch/store";
 import type {
   CheckRecord,
   HttpMethod,
+  Monitor,
   MonitorFormInput,
   MonitorStatus,
 } from "@/features/driftwatch/types";
@@ -34,35 +36,79 @@ const PAGE_SIZE = 5;
 export function MonitorsListView() {
   const router = useRouter();
   const {
-    monitors,
-    monitorsLoading,
-    monitorsError,
-    refreshMonitors,
+    fetchMonitorsPage,
     toggleMonitorPause,
   } = useDriftWatch();
   const [statusFilter, setStatusFilter] = useState<MonitorFilter>("all");
   const [methodFilter, setMethodFilter] = useState<MethodFilter>("all");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [page, setPage] = useState(1);
+  const [items, setItems] = useState<Monitor[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return monitors.filter((m) => {
-      if (statusFilter !== "all" && m.status !== statusFilter) return false;
-      if (methodFilter !== "all" && m.method !== methodFilter) return false;
-      if (!q) return true;
-      return (
-        m.name.toLowerCase().includes(q) ||
-        m.url.toLowerCase().includes(q) ||
-        m.method.toLowerCase().includes(q)
-      );
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query.trim());
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const loadPage = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await fetchMonitorsPage({
+          page,
+          limit: PAGE_SIZE,
+          status: statusFilter,
+          method: methodFilter,
+          search: debouncedQuery,
+        });
+        setItems(res.items);
+        setPagination(res.pagination);
+        if (res.pagination && page > res.pagination.totalPages && res.pagination.totalPages >= 1) {
+          setPage(res.pagination.totalPages);
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : "Failed to load monitors");
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [debouncedQuery, fetchMonitorsPage, methodFilter, page, statusFilter],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const raf = requestAnimationFrame(() => {
+      if (active) {
+        void loadPage(false);
+      }
     });
-  }, [methodFilter, monitors, query, statusFilter]);
+    const intervalId = window.setInterval(() => {
+      if (active) {
+        void loadPage(true);
+      }
+    }, 30_000);
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
+    };
+  }, [loadPage]);
 
-  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const totalCount = pagination?.total ?? items.length;
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
   const currentPage = Math.min(page, totalPages);
   const startIdx = (currentPage - 1) * PAGE_SIZE;
-  const paginated = visible.slice(startIdx, startIdx + PAGE_SIZE);
   const hasFilters = statusFilter !== "all" || methodFilter !== "all" || query.trim() !== "";
 
   const handleResetOrRefresh = () => {
@@ -70,9 +116,10 @@ export function MonitorsListView() {
       setStatusFilter("all");
       setMethodFilter("all");
       setQuery("");
+      setDebouncedQuery("");
       setPage(1);
     } else {
-      void refreshMonitors();
+      void loadPage(false);
     }
   };
 
@@ -178,36 +225,34 @@ export function MonitorsListView() {
         </div>
 
         <p className="dw-faint font-mono text-[12px]">
-          {hasFilters
-            ? `${visible.length} of ${monitors.length} monitors`
-            : `${monitors.length} monitors`}
+          {hasFilters ? `${totalCount} matching monitors` : `${totalCount} monitors`}
         </p>
       </div>
 
       {/* Monitors Table */}
       <Land i={0} label="Monitors inventory" className="dw-pane overflow-hidden">
-        {monitorsLoading && monitors.length === 0 ? (
+        {loading && items.length === 0 ? (
           <div className="dw-well m-5 rounded-[18px] p-8 text-center">
             <p className="text-[14.5px] font-semibold">Loading monitors…</p>
             <p className="dw-muted mt-1 text-[12.5px]">
               Fetching your endpoints and latest check statuses.
             </p>
           </div>
-        ) : monitorsError && monitors.length === 0 ? (
+        ) : error && items.length === 0 ? (
           <div className="dw-well m-5 rounded-[18px] p-8 text-center">
             <p className="text-[14.5px] font-semibold" style={{ color: "var(--cb-down)" }}>
               Unable to load monitors
             </p>
-            <p className="dw-muted mt-1 text-[12.5px]">{monitorsError}</p>
+            <p className="dw-muted mt-1 text-[12.5px]">{error}</p>
             <button
               type="button"
-              onClick={() => void refreshMonitors()}
+              onClick={() => void loadPage(false)}
               className="dw-btn dw-btn-sm mt-4"
             >
               Retry
             </button>
           </div>
-        ) : monitors.length === 0 ? (
+        ) : items.length === 0 && !hasFilters ? (
           <div className="dw-well m-5 rounded-[18px] p-8 text-center">
             <p className="text-[14.5px] font-semibold">No monitors yet</p>
             <p className="dw-muted mt-1 text-[12.5px]">
@@ -221,7 +266,7 @@ export function MonitorsListView() {
               <Plus size={14} /> Add monitor
             </button>
           </div>
-        ) : visible.length === 0 ? (
+        ) : items.length === 0 ? (
           <div className="dw-well m-5 rounded-[18px] p-8 text-center">
             <p className="text-[14.5px] font-semibold">No monitors match that filter</p>
             <p className="dw-muted mt-1 text-[12.5px]">
@@ -233,6 +278,7 @@ export function MonitorsListView() {
                 setStatusFilter("all");
                 setMethodFilter("all");
                 setQuery("");
+                setDebouncedQuery("");
                 setPage(1);
               }}
               className="dw-btn dw-btn-sm mt-4"
@@ -255,7 +301,7 @@ export function MonitorsListView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cb-line)] text-[13.5px]">
-                {paginated.map((m) => (
+                {items.map((m) => (
                   <tr
                     key={m.id}
                     onClick={() => router.push(`/monitors/${m.id}`)}
@@ -301,7 +347,10 @@ export function MonitorsListView() {
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => void toggleMonitorPause(m.id)}
+                          onClick={async () => {
+                            await toggleMonitorPause(m.id);
+                            void loadPage(true);
+                          }}
                           className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--cb-muted)] transition-colors hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)]"
                         >
                           {m.status === "paused" ? (
@@ -334,14 +383,22 @@ export function MonitorsListView() {
       </Land>
 
       {/* Pagination footer */}
-      {visible.length > 0 && (
+      {totalCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <p className="dw-muted text-[12.5px]">
-            Showing {startIdx + 1}–{Math.min(startIdx + PAGE_SIZE, visible.length)} of{" "}
-            {visible.length}
+            Showing {startIdx + 1}–{Math.min(startIdx + items.length, totalCount)} of {totalCount}
           </p>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Previous page"
+              disabled={currentPage <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--cb-glass-2)] text-[var(--cb-muted)] shadow-[inset_0_0_0_1px_var(--cb-line)] transition-colors hover:bg-[var(--cb-glass-3)] hover:text-[var(--cb-text)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ChevronLeft size={14} />
+            </button>
             {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((n) => {
               const active = n === currentPage;
               return (
@@ -349,6 +406,7 @@ export function MonitorsListView() {
                   key={n}
                   type="button"
                   aria-current={active ? "page" : undefined}
+                  disabled={loading}
                   onClick={() => setPage(n)}
                   className={`grid h-8 min-w-8 place-items-center rounded-lg px-2.5 font-mono text-[12px] font-semibold transition-colors ${
                     active
@@ -363,7 +421,7 @@ export function MonitorsListView() {
             <button
               type="button"
               aria-label="Next page"
-              disabled={currentPage >= totalPages}
+              disabled={currentPage >= totalPages || loading}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="grid h-8 w-8 place-items-center rounded-lg bg-[var(--cb-glass-2)] text-[var(--cb-muted)] shadow-[inset_0_0_0_1px_var(--cb-line)] transition-colors hover:bg-[var(--cb-glass-3)] hover:text-[var(--cb-text)] disabled:cursor-not-allowed disabled:opacity-45"
             >

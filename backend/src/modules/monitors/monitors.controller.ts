@@ -8,6 +8,7 @@ import type {
   TestMonitorInput,
   UpdateMonitorInput,
 } from "./monitors.schema";
+import type { MonitorStatsQuery } from "./stats.schema";
 import type { createMonitorsService } from "./monitors.service";
 
 type MonitorsService = ReturnType<typeof createMonitorsService>;
@@ -122,6 +123,20 @@ export function createMonitorsController(monitorsService: MonitorsService) {
         };
         const result = await monitorsService.listChecks(user.id, params.id, query);
         sendSuccess(res, result.items, 200, result.pagination);
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    getStats: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const user = requireReqUser(req);
+        const { params, query } = res.locals.validated as {
+          params: { id: string };
+          query: MonitorStatsQuery;
+        };
+        const stats = await monitorsService.getMonitorStats(user.id, params.id, query.range);
+        sendSuccess(res, stats);
       } catch (err) {
         next(err);
       }

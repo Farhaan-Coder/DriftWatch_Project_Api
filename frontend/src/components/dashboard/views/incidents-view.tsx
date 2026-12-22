@@ -1,13 +1,20 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Check, Clock, Code2, Mail, TriangleAlert } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock, Code2, Mail, TriangleAlert } from "lucide-react";
+import { ApiError, type PaginationMeta } from "@/lib/api";
 import { useDriftWatch } from "@/features/driftwatch/store";
-import type { IncidentKind, IncidentState, IncidentTimelineEntry } from "@/features/driftwatch/types";
+import type {
+  Incident,
+  IncidentKind,
+  IncidentState,
+  IncidentTimelineEntry,
+} from "@/features/driftwatch/types";
 import { Land, RiseTitle, Segmented } from "../corbel-primitives";
 
 type IncidentTab = "open" | "resolved";
+const INCIDENTS_PAGE_SIZE = 10;
 
 function KindPill({ kind }: { kind: IncidentKind }) {
   if (kind === "availability") {
@@ -82,32 +89,77 @@ export function IncidentsView() {
   const searchParams = useSearchParams();
   const requestedId = searchParams.get("id");
   const {
-    incidents,
-    incidentsLoading,
-    incidentsError,
-    refreshIncidents,
+    dashboardSummary,
+    fetchIncidentsPage,
     acknowledgeIncident,
   } = useDriftWatch();
   const [tab, setTab] = useState<IncidentTab>("open");
+  const [page, setPage] = useState(1);
+  const [items, setItems] = useState<Incident[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [acknowledging, setAcknowledging] = useState(false);
-  const [selectedId, setSelectedId] = useState<string>(
-    requestedId || incidents[0]?.id || ""
+  const [selectedId, setSelectedId] = useState<string>(requestedId || "");
+
+  const loadPage = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await fetchIncidentsPage({
+          page,
+          limit: INCIDENTS_PAGE_SIZE,
+          state: tab === "open" ? "active" : "resolved",
+        });
+        setItems(res.items);
+        setPagination(res.pagination);
+        if (res.pagination && page > res.pagination.totalPages && res.pagination.totalPages >= 1) {
+          setPage(res.pagination.totalPages);
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : "Failed to load incidents");
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [fetchIncidentsPage, page, tab],
   );
 
-  const openList = useMemo(
-    () => incidents.filter((inc) => inc.state !== "resolved"),
-    [incidents]
-  );
-  const resolvedList = useMemo(
-    () => incidents.filter((inc) => inc.state === "resolved"),
-    [incidents]
-  );
-  const currentList = tab === "open" ? openList : resolvedList;
+  useEffect(() => {
+    let active = true;
+    const raf = requestAnimationFrame(() => {
+      if (active) void loadPage(false);
+    });
+    const intervalId = window.setInterval(() => {
+      if (active) void loadPage(true);
+    }, 30_000);
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
+    };
+  }, [loadPage]);
+
   const activeIncident =
-    currentList.find((inc) => inc.id === selectedId) ??
-    currentList.find((inc) => inc.id === requestedId) ??
-    currentList[0] ??
+    items.find((inc) => inc.id === selectedId) ??
+    items.find((inc) => inc.id === requestedId) ??
+    items[0] ??
     null;
+
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
+  const openCountLabel =
+    tab === "open" && pagination
+      ? `Open (${pagination.total})`
+      : dashboardSummary
+        ? `Open (${dashboardSummary.openIncidents})`
+        : "Open";
+  const resolvedCountLabel =
+    tab === "resolved" && pagination ? `Resolved (${pagination.total})` : "Resolved";
 
   return (
     <div className="space-y-5">
@@ -129,38 +181,38 @@ export function IncidentsView() {
           value={tab}
           onChange={(next) => {
             setTab(next);
-            const targetList = next === "open" ? openList : resolvedList;
-            if (targetList[0]) setSelectedId(targetList[0].id);
+            setPage(1);
+            setSelectedId("");
           }}
           items={[
-            { id: "open", label: `Open (${openList.length})` },
-            { id: "resolved", label: `Resolved (${resolvedList.length})` },
+            { id: "open", label: openCountLabel },
+            { id: "resolved", label: resolvedCountLabel },
           ]}
         />
 
-        <span className="dw-faint font-mono text-[12px]">Times in UTC</span>
+        <span className="dw-faint font-mono text-[12px]">Times in your local time zone</span>
       </div>
 
-      {incidentsLoading && incidents.length === 0 ? (
+      {loading && items.length === 0 ? (
         <Land i={0} className="dw-pane p-10 text-center">
           <p className="text-[15px] font-semibold">Loading incidents…</p>
           <p className="dw-muted mt-1 text-[13px]">Fetching incident history and alert deliveries.</p>
         </Land>
-      ) : incidentsError && incidents.length === 0 ? (
+      ) : error && items.length === 0 ? (
         <Land i={0} className="dw-pane p-10 text-center">
           <p className="text-[15px] font-semibold" style={{ color: "var(--cb-down)" }}>
             Unable to load incidents
           </p>
-          <p className="dw-muted mt-1 text-[13px]">{incidentsError}</p>
+          <p className="dw-muted mt-1 text-[13px]">{error}</p>
           <button
             type="button"
-            onClick={() => void refreshIncidents()}
+            onClick={() => void loadPage(false)}
             className="dw-btn dw-btn-sm mt-4"
           >
             Retry
           </button>
         </Land>
-      ) : currentList.length === 0 ? (
+      ) : items.length === 0 ? (
         <Land i={0} className="dw-pane p-10 text-center">
           <Check size={24} className="mx-auto" style={{ color: "var(--cb-up)" }} />
           <p className="mt-3 text-[15px] font-semibold">No {tab} incidents</p>
@@ -172,17 +224,44 @@ export function IncidentsView() {
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           {/* Needs attention selector */}
           <Land i={0} label="Needs attention" className="dw-pane space-y-3.5 p-5 xl:col-span-5">
-            <div>
-              <h2 className="text-[16px] font-semibold">
-                {tab === "open" ? "Needs attention" : "Resolved events"}
-              </h2>
-              <p className="dw-muted mt-0.5 text-[12.5px]">
-                Grouped by monitor and incident type.
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-[16px] font-semibold">
+                  {tab === "open" ? "Needs attention" : "Resolved events"}
+                </h2>
+                <p className="dw-muted mt-0.5 text-[12.5px]">
+                  Grouped by monitor and incident type.
+                </p>
+              </div>
+              {pagination && pagination.totalPages > 1 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Previous incidents page"
+                    disabled={page <= 1 || loading}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="grid h-7 w-7 place-items-center rounded-lg bg-[var(--cb-well)] text-[var(--cb-muted)] disabled:opacity-40"
+                  >
+                    <ChevronLeft size={14} />
+                  </button>
+                  <span className="dw-faint px-1 font-mono text-[11px]">
+                    {page}/{totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Next incidents page"
+                    disabled={page >= totalPages || loading}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="grid h-7 w-7 place-items-center rounded-lg bg-[var(--cb-well)] text-[var(--cb-muted)] disabled:opacity-40"
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2.5">
-              {currentList.map((inc) => {
+              {items.map((inc) => {
                 const selected = activeIncident?.id === inc.id;
                 return (
                   <button
@@ -232,6 +311,7 @@ export function IncidentsView() {
                           setAcknowledging(true);
                           try {
                             await acknowledgeIncident(activeIncident.id);
+                            await loadPage(true);
                           } finally {
                             setAcknowledging(false);
                           }

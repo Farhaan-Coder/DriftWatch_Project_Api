@@ -34,8 +34,42 @@ export interface CheckRecord {
 
 export interface LatencySeriesPoint {
   label: string;
+  timestamp?: string;
   avgMs: number;
   p95Ms: number;
+}
+
+export interface DashboardSummary {
+  monitors: {
+    total: number;
+    pending: number;
+    up: number;
+    degraded: number;
+    down: number;
+    paused: number;
+  };
+  openIncidents: number;
+}
+
+export interface MonitorStats {
+  monitorId: string;
+  range: "24h" | "7d" | "30d";
+  uptime: {
+    "24h": number | null;
+    "7d": number | null;
+    "30d": number | null;
+  };
+  uptimeBars: {
+    "24h": ("up" | "degraded" | "down")[];
+    "7d": ("up" | "degraded" | "down")[];
+    "30d": ("up" | "degraded" | "down")[];
+  };
+  latency: {
+    avgMs: number | null;
+    p95Ms: number | null;
+    completedChecks: number;
+    series: LatencySeriesPoint[];
+  };
 }
 
 export interface Monitor {

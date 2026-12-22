@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
 import {
@@ -14,8 +14,13 @@ import {
   TriangleAlert,
   XCircle,
 } from "lucide-react";
+import { ApiError } from "@/lib/api";
 import { useDriftWatch } from "@/features/driftwatch/store";
-import type { IncidentKind, LatencySeriesPoint } from "@/features/driftwatch/types";
+import type {
+  IncidentKind,
+  LatencySeriesPoint,
+  MonitorStats,
+} from "@/features/driftwatch/types";
 import { Count, EXPO, Land, RiseTitle, Segmented, StatusPill } from "../corbel-primitives";
 
 export function LatencyBarChart({
@@ -191,34 +196,6 @@ function buildSmoothLinePath(
   return d;
 }
 
-function deriveRangeSeries(
-  base: LatencySeriesPoint[],
-  avgMs: number,
-  p95Ms: number,
-  range: ChartRange
-): LatencySeriesPoint[] {
-  if (range === "24h") return base;
-  const count = range === "7d" ? 28 : 30;
-  const days = range === "7d" ? 7 : 30;
-  return Array.from({ length: count }, (_, idx) => {
-    const wave =
-      Math.sin((idx + 2) * 0.65) * 0.24 +
-      Math.cos((idx + 1) * 1.15) * 0.14 +
-      (idx % 5 === 2 ? 0.22 : 0);
-    const nextAvg = Math.max(22, Math.round(avgMs * (0.85 + wave * 0.48)));
-    const nextP95 = Math.max(
-      nextAvg + 24,
-      Math.round(p95Ms * (0.76 + wave * 0.58 + (idx % 7 === 3 ? 0.18 : 0)))
-    );
-    const dayNum = Math.max(1, Math.round(((idx + 1) / count) * days));
-    return {
-      label: range === "7d" ? `Day ${dayNum}` : `D${dayNum}`,
-      avgMs: nextAvg,
-      p95Ms: nextP95,
-    };
-  });
-}
-
 export function LatencyAreaChart({
   series,
   thresholdMs,
@@ -226,25 +203,33 @@ export function LatencyAreaChart({
   p95Ms,
   title,
   sub,
+  range: controlledRange,
+  onRangeChange,
+  loading = false,
+  error = null,
+  onRetry,
   onDetails,
 }: {
   series: LatencySeriesPoint[];
   thresholdMs: number;
-  avgMs: number;
-  p95Ms: number;
+  avgMs: number | null;
+  p95Ms: number | null;
   title: string;
   sub: string;
+  range?: ChartRange;
+  onRangeChange?: (next: ChartRange) => void;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onDetails?: () => void;
 }) {
   const p95GradId = useId();
   const avgGradId = useId();
-  const [range, setRange] = useState<ChartRange>("24h");
+  const [internalRange, setInternalRange] = useState<ChartRange>("24h");
+  const range = controlledRange ?? internalRange;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const activeSeries = useMemo(
-    () => deriveRangeSeries(series, avgMs, p95Ms, range),
-    [avgMs, p95Ms, range, series]
-  );
+  const activeSeries = series;
 
   const W = 640;
   const H = 166;
@@ -289,12 +274,25 @@ export function LatencyAreaChart({
   const activeAvg = hoverIdx !== null ? avgCoords[hoverIdx] : null;
 
   const hGridRatios = [0.2, 0.45, 0.7, 0.95];
-  const axisLabels =
-    range === "24h"
-      ? ["00:00", "06:00", "12:00", "18:00", "Now"]
-      : range === "7d"
-      ? ["7d ago", "5d ago", "3d ago", "1d ago", "Now"]
-      : ["30d ago", "22d ago", "15d ago", "7d ago", "Now"];
+  const axisLabels = useMemo(() => {
+    if (activeSeries.length === 0) {
+      return range === "24h"
+        ? ["24h ago", "12h ago", "Now"]
+        : range === "7d"
+          ? ["7d ago", "3d ago", "Now"]
+          : ["30d ago", "15d ago", "Now"];
+    }
+    if (activeSeries.length === 1) {
+      return [activeSeries[0]!.label];
+    }
+    const desired = Math.min(5, activeSeries.length);
+    const picked: string[] = [];
+    for (let i = 0; i < desired; i++) {
+      const idx = Math.round((i / (desired - 1)) * (activeSeries.length - 1));
+      picked.push(activeSeries[idx]!.label);
+    }
+    return picked;
+  }, [activeSeries, range]);
 
   return (
     <div className="flex h-full flex-col justify-between gap-4">
@@ -309,7 +307,11 @@ export function LatencyAreaChart({
             label="Latency time range"
             value={range}
             onChange={(next) => {
-              setRange(next);
+              if (onRangeChange) {
+                onRangeChange(next);
+              } else {
+                setInternalRange(next);
+              }
               setHoverIdx(null);
             }}
             small
@@ -335,7 +337,11 @@ export function LatencyAreaChart({
         <div className="flex flex-wrap items-baseline gap-7">
           <div>
             <p className="text-[26px] font-semibold leading-none tracking-[-0.025em]">
-              <Count value={avgMs} format={(n) => `${Math.round(n)} ms`} />
+              {avgMs === null ? (
+                <span className="dw-faint">—</span>
+              ) : (
+                <Count value={avgMs} format={(n) => `${Math.round(n)} ms`} />
+              )}
             </p>
             <p className="dw-faint mt-1.5 inline-flex items-center gap-1.5 font-mono text-[10.5px] tracking-[0.12em]">
               <span className="h-2 w-2 rounded-full border-[1.5px] border-[var(--cb-muted)] bg-[var(--cb-surface)]" />
@@ -344,7 +350,11 @@ export function LatencyAreaChart({
           </div>
           <div>
             <p className="text-[26px] font-semibold leading-none tracking-[-0.025em]">
-              <Count value={p95Ms} format={(n) => `${Math.round(n)} ms`} />
+              {p95Ms === null ? (
+                <span className="dw-faint">—</span>
+              ) : (
+                <Count value={p95Ms} format={(n) => `${Math.round(n)} ms`} />
+              )}
             </p>
             <p className="dw-faint mt-1.5 inline-flex items-center gap-1.5 font-mono text-[10.5px] tracking-[0.12em]">
               <span className="h-2 w-2 rounded-full bg-[var(--cb-primary)]" />
@@ -362,13 +372,31 @@ export function LatencyAreaChart({
         </span>
       </div>
 
-      <div className="relative mt-1" onMouseLeave={() => setHoverIdx(null)}>
-        {activeP95 && activeAvg && (
-          <div className="dw-float pointer-events-none absolute right-0 -top-9 z-20 flex items-center gap-3 rounded-xl px-3 py-1.5 font-mono text-[11px]">
-            <span className="font-semibold">
-              {activeP95.pt.label}
-              {range === "24h" ? " UTC" : ""}
-            </span>
+      {error && activeSeries.length === 0 ? (
+        <div className="dw-well rounded-[14px] p-6 text-center">
+          <p className="text-[13.5px] font-semibold" style={{ color: "var(--cb-down)" }}>
+            Unable to load latency stats
+          </p>
+          <p className="dw-muted mt-1 text-[12px]">{error}</p>
+          {onRetry && (
+            <button type="button" onClick={onRetry} className="dw-btn dw-btn-sm mt-3">
+              Retry
+            </button>
+          )}
+        </div>
+      ) : loading && activeSeries.length === 0 ? (
+        <div className="dw-well rounded-[14px] p-6 text-center text-[13px] dw-muted">
+          Loading {range} latency samples…
+        </div>
+      ) : activeSeries.length === 0 ? (
+        <div className="dw-well rounded-[14px] p-6 text-center text-[13px] dw-muted">
+          No latency samples recorded for the {range} window yet.
+        </div>
+      ) : (
+        <div className="relative mt-1" onMouseLeave={() => setHoverIdx(null)}>
+          {activeP95 && activeAvg && (
+            <div className="dw-float pointer-events-none absolute right-0 -top-9 z-20 flex items-center gap-3 rounded-xl px-3 py-1.5 font-mono text-[11px]">
+              <span className="font-semibold">{activeP95.pt.label}</span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full bg-[var(--cb-primary)]" />
               <span className="dw-muted">P95</span>
@@ -564,12 +592,13 @@ export function LatencyAreaChart({
           </div>
         </div>
 
-        <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] dw-faint">
-          {axisLabels.map((lbl) => (
-            <span key={lbl}>{lbl}</span>
-          ))}
+          <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] dw-faint">
+            {axisLabels.map((lbl, idx) => (
+              <span key={`${lbl}-${idx}`}>{lbl}</span>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -632,16 +661,107 @@ function IncidentKindBadge({ kind }: { kind: IncidentKind }) {
 
 export function OverviewView() {
   const router = useRouter();
-  const { monitors, incidents, incidentsLoading, incidentsError, refreshIncidents } = useDriftWatch();
+  const {
+    dashboardSummary,
+    dashboardSummaryError,
+    refreshDashboardSummary,
+    monitors,
+    monitorsLoading,
+    monitorsError,
+    refreshMonitors,
+    incidents,
+    incidentsLoading,
+    incidentsError,
+    refreshIncidents,
+    fetchMonitorStats,
+  } = useDriftWatch();
 
-  const upCount = monitors.filter((m) => m.status === "up").length;
-  const degradedCount = monitors.filter((m) => m.status === "degraded").length;
-  const downCount = monitors.filter((m) => m.status === "down").length;
-  const pausedCount = monitors.filter((m) => m.status === "paused").length;
+  const [chartRange, setChartRange] = useState<ChartRange>("24h");
+  const [primaryStats, setPrimaryStats] = useState<MonitorStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
+
+  const upCount = dashboardSummary?.monitors.up ?? 0;
+  const degradedCount = dashboardSummary?.monitors.degraded ?? 0;
+  const downCount = dashboardSummary?.monitors.down ?? 0;
+  const pausedCount = dashboardSummary?.monitors.paused ?? 0;
 
   const openIncidents = incidents.filter((inc) => inc.state !== "resolved");
+  const openIncidentsCount = dashboardSummary?.openIncidents ?? openIncidents.length;
   const primaryMonitor = monitors[0];
+  const primaryMonitorId = primaryMonitor?.id ?? null;
   const featuredMonitors = monitors.slice(0, 4);
+
+  const loadPrimaryStats = useCallback(async () => {
+    if (!primaryMonitorId) {
+      setPrimaryStats(null);
+      setStatsError(null);
+      return;
+    }
+    setStatsLoading(true);
+    setStatsError(null);
+    try {
+      const next = await fetchMonitorStats(primaryMonitorId, chartRange);
+      setPrimaryStats(next);
+    } catch (err) {
+      setStatsError(err instanceof ApiError ? err.message : "Failed to load latency stats");
+    } finally {
+      setStatsLoading(false);
+    }
+  }, [chartRange, fetchMonitorStats, primaryMonitorId]);
+
+  useEffect(() => {
+    let active = true;
+    if (!primaryMonitorId) {
+      const raf = requestAnimationFrame(() => {
+        if (active) {
+          setPrimaryStats(null);
+          setStatsError(null);
+          setStatsLoading(false);
+        }
+      });
+      return () => {
+        active = false;
+        cancelAnimationFrame(raf);
+      };
+    }
+
+    const raf = requestAnimationFrame(() => {
+      if (active) {
+        setStatsLoading(true);
+        setStatsError(null);
+      }
+    });
+
+    fetchMonitorStats(primaryMonitorId, chartRange)
+      .then((next) => {
+        if (active) setPrimaryStats(next);
+      })
+      .catch((err) => {
+        if (active) {
+          setStatsError(err instanceof ApiError ? err.message : "Failed to load latency stats");
+        }
+      })
+      .finally(() => {
+        if (active) setStatsLoading(false);
+      });
+
+    const intervalId = window.setInterval(() => {
+      void fetchMonitorStats(primaryMonitorId, chartRange)
+        .then((next) => {
+          if (active) setPrimaryStats(next);
+        })
+        .catch(() => {
+          // keep current chart data on transient background poll failure
+        });
+    }, 30_000);
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
+    };
+  }, [chartRange, fetchMonitorStats, primaryMonitorId]);
 
   const summaryCards = [
     {
@@ -699,6 +819,25 @@ export function OverviewView() {
         </button>
       </div>
 
+      {/* Summary error banner if summary endpoint fails */}
+      {dashboardSummaryError && !dashboardSummary && (
+        <div className="dw-pane flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <div>
+            <p className="text-[13px] font-semibold" style={{ color: "var(--cb-down)" }}>
+              Unable to load dashboard summary
+            </p>
+            <p className="dw-muted text-[12px]">{dashboardSummaryError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshDashboardSummary()}
+            className="dw-btn dw-btn-sm"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* 4 Status KPI Cards */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         {summaryCards.map(({ label, count, hint, color, Icon }, i) => (
@@ -723,30 +862,33 @@ export function OverviewView() {
       {/* Middle grid: Checkout latency (7 cols) + Open incidents (5 cols) */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Land i={4} label="Monitor latency" className="dw-pane p-6 xl:col-span-7">
-          {primaryMonitor && primaryMonitor.latencySeries.length > 0 ? (
+          {primaryMonitor ? (
             <LatencyAreaChart
-              series={primaryMonitor.latencySeries}
+              series={primaryStats?.latency.series ?? []}
               thresholdMs={primaryMonitor.latencyThresholdMs}
-              avgMs={primaryMonitor.avgLatencyMs}
-              p95Ms={primaryMonitor.p95LatencyMs}
+              avgMs={primaryStats?.latency.avgMs ?? null}
+              p95Ms={primaryStats?.latency.p95Ms ?? null}
+              range={chartRange}
+              onRangeChange={setChartRange}
+              loading={statsLoading}
+              error={statsError}
+              onRetry={() => void loadPrimaryStats()}
               title={`${primaryMonitor.name} latency`}
-              sub={`Last 24 hours · checks every ${primaryMonitor.intervalMin} min`}
+              sub={`Last ${chartRange} · checks every ${primaryMonitor.intervalMin} min`}
               onDetails={() => router.push(`/monitors/${primaryMonitor.id}`)}
             />
           ) : (
             <div className="flex h-full flex-col justify-between gap-4">
               <div>
                 <h2 className="text-[16px] font-semibold tracking-[-0.015em]">
-                  {primaryMonitor ? `${primaryMonitor.name} latency` : "Latency overview"}
+                  Latency overview
                 </h2>
                 <p className="dw-muted mt-0.5 text-[12.5px]">
                   Response time samples appear once scheduled checks complete.
                 </p>
               </div>
               <div className="dw-well rounded-[16px] p-6 text-center text-[13px] dw-muted">
-                {primaryMonitor
-                  ? `Waiting for first check on ${primaryMonitor.name}.`
-                  : "Add a monitor to start collecting latency samples."}
+                Add a monitor to start collecting latency samples.
               </div>
             </div>
           )}
@@ -757,7 +899,7 @@ export function OverviewView() {
             <div>
               <h2 className="text-[16px] font-semibold tracking-[-0.015em]">Open incidents</h2>
               <p className="dw-muted mt-0.5 text-[12.5px]">
-                {openIncidents.length} need attention
+                {openIncidentsCount} need attention
               </p>
             </div>
             <button
@@ -826,7 +968,7 @@ export function OverviewView() {
           <div>
             <h2 className="text-[16px] font-semibold tracking-[-0.015em]">Monitor overview</h2>
             <p className="dw-muted mt-0.5 text-[12.5px]">
-              Latest results across {monitors.length} production endpoints.
+              Latest results across {dashboardSummary?.monitors.total ?? monitors.length} production endpoints.
             </p>
           </div>
           <button
@@ -852,7 +994,29 @@ export function OverviewView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cb-line)] text-[13.5px]">
-                {featuredMonitors.length === 0 ? (
+                {monitorsLoading && monitors.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-[13px] dw-muted">
+                      Loading monitors…
+                    </td>
+                  </tr>
+                ) : monitorsError && monitors.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center">
+                      <p className="text-[13.5px] font-semibold" style={{ color: "var(--cb-down)" }}>
+                        Unable to load monitors
+                      </p>
+                      <p className="dw-muted mt-1 text-[12px]">{monitorsError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void refreshMonitors()}
+                        className="dw-btn dw-btn-sm mt-3"
+                      >
+                        Retry
+                      </button>
+                    </td>
+                  </tr>
+                ) : featuredMonitors.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-5 py-8 text-center text-[13px] dw-muted">
                       No monitors configured yet. Click &ldquo;Add monitor&rdquo; to create one.

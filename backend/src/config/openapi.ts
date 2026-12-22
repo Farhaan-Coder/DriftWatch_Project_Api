@@ -158,6 +158,73 @@ export const openApiSpec = {
           createdAt: { type: "string", format: "date-time" },
         },
       },
+      DashboardSummary: {
+        type: "object",
+        properties: {
+          monitors: {
+            type: "object",
+            properties: {
+              total: { type: "integer", example: 6 },
+              pending: { type: "integer", example: 0 },
+              up: { type: "integer", example: 4 },
+              degraded: { type: "integer", example: 1 },
+              down: { type: "integer", example: 1 },
+              paused: { type: "integer", example: 0 },
+            },
+            required: ["total", "pending", "up", "degraded", "down", "paused"],
+          },
+          openIncidents: { type: "integer", example: 2 },
+        },
+        required: ["monitors", "openIncidents"],
+      },
+      MonitorStats: {
+        type: "object",
+        properties: {
+          monitorId: { type: "string" },
+          range: { type: "string", enum: ["24h", "7d", "30d"], example: "24h" },
+          uptime: {
+            type: "object",
+            properties: {
+              "24h": { type: "number", nullable: true, example: 99.86 },
+              "7d": { type: "number", nullable: true, example: 99.92 },
+              "30d": { type: "number", nullable: true, example: 99.95 },
+            },
+            required: ["24h", "7d", "30d"],
+          },
+          uptimeBars: {
+            type: "object",
+            properties: {
+              "24h": { type: "array", items: { type: "string", enum: ["up", "degraded", "down"] } },
+              "7d": { type: "array", items: { type: "string", enum: ["up", "degraded", "down"] } },
+              "30d": { type: "array", items: { type: "string", enum: ["up", "degraded", "down"] } },
+            },
+            required: ["24h", "7d", "30d"],
+          },
+          latency: {
+            type: "object",
+            properties: {
+              avgMs: { type: "integer", nullable: true, example: 142 },
+              p95Ms: { type: "integer", nullable: true, example: 318 },
+              completedChecks: { type: "integer", example: 288 },
+              series: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    timestamp: { type: "string", format: "date-time" },
+                    avgMs: { type: "integer", example: 142 },
+                    p95Ms: { type: "integer", example: 318 },
+                    totalChecks: { type: "integer", example: 12 },
+                    status: { type: "string", enum: ["up", "degraded", "down"] },
+                  },
+                },
+              },
+            },
+            required: ["avgMs", "p95Ms", "completedChecks", "series"],
+          },
+        },
+        required: ["monitorId", "range", "uptime", "uptimeBars", "latency"],
+      },
     },
   },
   paths: {
@@ -596,6 +663,68 @@ export const openApiSpec = {
         responses: {
           "200": { description: "Paginated check history" },
           "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/monitors/{id}/stats": {
+      get: {
+        tags: ["Monitors"],
+        summary: "Get uptime (24h/7d/30d) and average/p95 latency series for an owned monitor",
+        description:
+          "Uptime = (UP + DEGRADED) / completed checks (null when no completed checks; paused periods excluded). Uses raw CheckResult rows for 24h/7d and DailyStat for completed days plus today's raw rows for 30d.",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          {
+            name: "range",
+            in: "query",
+            required: false,
+            schema: { type: "string", enum: ["24h", "7d", "30d"], default: "24h" },
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Monitor uptime and latency statistics (no pagination wrapper)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    success: { type: "boolean", example: true },
+                    data: { $ref: "#/components/schemas/MonitorStats" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid range query parameter", content: { "application/json": { schema: errorResponse } } },
+          "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
+          "404": { description: "Monitor not found", content: { "application/json": { schema: errorResponse } } },
+        },
+      },
+    },
+    "/dashboard/summary": {
+      get: {
+        tags: ["Dashboard"],
+        summary: "Get monitor status counts and open incident count for the authenticated user",
+        description: "Ignores soft-deleted monitors and resolved incidents.",
+        security: [{ BearerAuth: [] }],
+        responses: {
+          "200": {
+            description: "Dashboard summary counts (no pagination wrapper)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    success: { type: "boolean", example: true },
+                    data: { $ref: "#/components/schemas/DashboardSummary" },
+                  },
+                },
+              },
+            },
+          },
+          "401": { description: "Unauthorized", content: { "application/json": { schema: errorResponse } } },
         },
       },
     },

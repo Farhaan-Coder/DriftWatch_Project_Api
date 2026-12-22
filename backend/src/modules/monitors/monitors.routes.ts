@@ -10,6 +10,7 @@ import {
   testMonitorSchema,
   updateMonitorSchema,
 } from "./monitors.schema";
+import { monitorStatsQuerySchema } from "./stats.schema";
 import type { createMonitorsController } from "./monitors.controller";
 
 export function createMonitorsRouter(
@@ -55,6 +56,11 @@ export function createMonitorsRouter(
     "/:id/checks",
     validate({ params: monitorIdParamSchema, query: listMonitorChecksQuerySchema }),
     controller.listChecks,
+  );
+  router.get(
+    "/:id/stats",
+    validate({ params: monitorIdParamSchema, query: monitorStatsQuerySchema }),
+    controller.getStats,
   );
 
   return router;

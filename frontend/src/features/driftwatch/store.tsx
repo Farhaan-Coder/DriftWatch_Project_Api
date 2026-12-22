@@ -17,11 +17,12 @@ import type {
   ActiveSession,
   AlertChannel,
   CheckRecord,
+  DashboardSummary,
   HttpMethod,
   Incident,
-  LatencySeriesPoint,
   Monitor,
   MonitorFormInput,
+  MonitorStats,
   MonitorStatus,
   SessionUser,
   ThemeMode,
@@ -75,6 +76,33 @@ interface BackendTestCheckResult {
   message: string;
 }
 
+interface BackendMonitorStats {
+  monitorId: string;
+  range: "24h" | "7d" | "30d";
+  uptime: {
+    "24h": number | null;
+    "7d": number | null;
+    "30d": number | null;
+  };
+  uptimeBars: {
+    "24h": ("up" | "degraded" | "down")[];
+    "7d": ("up" | "degraded" | "down")[];
+    "30d": ("up" | "degraded" | "down")[];
+  };
+  latency: {
+    avgMs: number | null;
+    p95Ms: number | null;
+    completedChecks: number;
+    series: Array<{
+      timestamp: string;
+      avgMs: number;
+      p95Ms: number;
+      totalChecks: number;
+      status: "up" | "degraded" | "down";
+    }>;
+  };
+}
+
 function formatRelativeTime(iso: string | null): string {
   if (!iso) return "Never";
   const ts = new Date(iso).getTime();
@@ -89,8 +117,23 @@ function formatRelativeTime(iso: string | null): string {
   return `${Math.floor(diffHr / 24)}d ago`;
 }
 
+function formatSeriesLabel(iso: string, range: "24h" | "7d" | "30d"): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  if (range === "24h") {
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  if (range === "7d") {
+    return d.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 function toCheckRecord(item: BackendCheckResult): CheckRecord {
-  const timestampUtc = new Date(item.checkedAt).toISOString().slice(11, 19);
+  const d = new Date(item.checkedAt);
+  const timestampUtc = Number.isNaN(d.getTime())
+    ? item.checkedAt
+    : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const status: MonitorStatus =
     item.outcome === "UP" ? "up" : item.outcome === "DEGRADED" ? "degraded" : "down";
   const message = item.errorType
@@ -107,49 +150,8 @@ function toCheckRecord(item: BackendCheckResult): CheckRecord {
   };
 }
 
-function deriveMetricsFromChecks(checks: CheckRecord[]): {
-  avgLatencyMs: number;
-  p95LatencyMs: number;
-  latencySeries: LatencySeriesPoint[];
-  uptimeBars: Monitor["uptimeBars"];
-} {
-  const latencies = checks
-    .map((c) => c.latencyMs)
-    .filter((n): n is number => n !== null && Number.isFinite(n));
-  const avgLatencyMs =
-    latencies.length > 0
-      ? Math.round(latencies.reduce((acc, v) => acc + v, 0) / latencies.length)
-      : 0;
-  const sorted = [...latencies].sort((a, b) => a - b);
-  const p95LatencyMs =
-    sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] : 0;
-
-  const chronological = [...checks].reverse();
-  const latencySeries: LatencySeriesPoint[] = chronological.map((c) => ({
-    label: c.timestampUtc.slice(0, 5),
-    avgMs: c.latencyMs ?? 0,
-    p95Ms: c.latencyMs ?? 0,
-  }));
-
-  const bars = chronological.map((c): "up" | "degraded" | "down" =>
-    c.status === "down" ? "down" : c.status === "degraded" ? "degraded" : "up",
-  );
-
-  return {
-    avgLatencyMs,
-    p95LatencyMs,
-    latencySeries,
-    uptimeBars: {
-      "24h": bars,
-      "7d": bars,
-      "30d": bars,
-    },
-  };
-}
-
 function toFrontendMonitor(m: BackendMonitor, checks: CheckRecord[] = []): Monitor {
   const status = m.status.toLowerCase() as MonitorStatus;
-  const derived = deriveMetricsFromChecks(checks);
   const uptimeStr = m.uptime24h !== null ? `${m.uptime24h}%` : "—";
   return {
     id: m.id,
@@ -158,11 +160,11 @@ function toFrontendMonitor(m: BackendMonitor, checks: CheckRecord[] = []): Monit
     method: m.method,
     status,
     latencyMs: m.lastLatencyMs ?? checks[0]?.latencyMs ?? null,
-    avgLatencyMs: derived.avgLatencyMs || (m.lastLatencyMs ?? 0),
-    p95LatencyMs: derived.p95LatencyMs || (m.lastLatencyMs ?? 0),
+    avgLatencyMs: 0,
+    p95LatencyMs: 0,
     uptime24h: uptimeStr,
-    uptime7d: uptimeStr,
-    uptime30d: uptimeStr,
+    uptime7d: "—",
+    uptime30d: "—",
     lastCheckAgo: status === "paused" ? "Paused" : formatRelativeTime(m.lastCheckedAt),
     expectedCodes: m.expectedStatuses.join(", "),
     timeoutSec: Math.max(1, Math.round(m.timeoutMs / 1000)),
@@ -179,8 +181,8 @@ function toFrontendMonitor(m: BackendMonitor, checks: CheckRecord[] = []): Monit
     baselineVersion: 1,
     latestVersion: 1,
     schemaDiffs: [],
-    latencySeries: derived.latencySeries,
-    uptimeBars: derived.uptimeBars,
+    latencySeries: [],
+    uptimeBars: { "24h": [], "7d": [], "30d": [] },
     recentChecks: checks,
   };
 }
@@ -278,16 +280,21 @@ interface BackendAlertChannel {
   signingSecret?: string;
 }
 
-function formatUtcShort(iso: string): string {
+function formatLocalTimeShort(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toISOString().slice(11, 16);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function formatDateTimeUtc(iso: string): string {
+function formatLocalDateTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return `${d.toISOString().slice(5, 10)} ${d.toISOString().slice(11, 16)} UTC`;
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function toFrontendIncident(inc: BackendIncident): Incident {
@@ -309,7 +316,7 @@ function toFrontendIncident(inc: BackendIncident): Incident {
   if (inc.resolvedAt) {
     timeline.push({
       id: `${inc.id}-resolved`,
-      timeUtc: formatUtcShort(inc.resolvedAt),
+      timeUtc: formatLocalTimeShort(inc.resolvedAt),
       text: "Incident resolved · 2 consecutive healthy checks recorded.",
       actor: "Worker",
     });
@@ -317,7 +324,7 @@ function toFrontendIncident(inc: BackendIncident): Incident {
   if (inc.acknowledgedAt) {
     timeline.push({
       id: `${inc.id}-ack`,
-      timeUtc: formatUtcShort(inc.acknowledgedAt),
+      timeUtc: formatLocalTimeShort(inc.acknowledgedAt),
       text: "Incident acknowledged · Operator confirmed alert.",
       actor: "Operator",
     });
@@ -332,14 +339,14 @@ function toFrontendIncident(inc: BackendIncident): Incident {
           : `${channelLabel} delivery pending (attempt ${d.attempts})`;
     timeline.push({
       id: d.id,
-      timeUtc: formatUtcShort(d.updatedAt || d.createdAt),
+      timeUtc: formatLocalTimeShort(d.updatedAt || d.createdAt),
       text: `Alert delivery · ${statusText}`,
       actor: "Notifier",
     });
   }
   timeline.push({
     id: `${inc.id}-opened`,
-    timeUtc: formatUtcShort(inc.startedAt),
+    timeUtc: formatLocalTimeShort(inc.startedAt),
     text: `Incident opened · ${detailMessage}`,
     actor: "Worker",
   });
@@ -352,7 +359,7 @@ function toFrontendIncident(inc: BackendIncident): Incident {
     monitorName: inc.monitorName,
     kind,
     state: inc.state,
-    timeUtc: formatDateTimeUtc(inc.startedAt),
+    timeUtc: formatLocalDateTime(inc.startedAt),
     startedAgo: formatRelativeTime(inc.startedAt),
     summary: detailMessage,
     timeline,
@@ -410,6 +417,9 @@ interface DriftWatchContextValue {
   user: SessionUser | null;
   sessionReady: boolean;
   sessionsLoading: boolean;
+  dashboardSummary: DashboardSummary | null;
+  dashboardSummaryLoading: boolean;
+  dashboardSummaryError: string | null;
   monitorsLoading: boolean;
   monitorsError: string | null;
   incidentsLoading: boolean;
@@ -424,10 +434,24 @@ interface DriftWatchContextValue {
   sessions: ActiveSession[];
   toasts: ToastNotice[];
   toast: (text: string, tone?: ToastNotice["tone"]) => void;
+  refreshDashboardSummary: () => Promise<void>;
   refreshMonitors: () => Promise<void>;
   refreshIncidents: () => Promise<void>;
   refreshChannels: () => Promise<void>;
+  fetchMonitorsPage: (params?: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    method?: string;
+    search?: string;
+  }) => Promise<{ items: Monitor[]; pagination?: PaginationMeta }>;
+  fetchIncidentsPage: (params?: {
+    page?: number;
+    limit?: number;
+    state?: "open" | "acknowledged" | "resolved" | "active";
+  }) => Promise<{ items: Incident[]; pagination?: PaginationMeta }>;
   fetchMonitorDetail: (id: string) => Promise<Monitor>;
+  fetchMonitorStats: (id: string, range?: "24h" | "7d" | "30d") => Promise<MonitorStats>;
   fetchMonitorChecks: (
     id: string,
     page?: number,
@@ -462,6 +486,9 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const auth = useAuth();
   const [theme, setThemeState] = useState<ThemeMode>("light");
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
+  const [dashboardSummaryLoading, setDashboardSummaryLoading] = useState(false);
+  const [dashboardSummaryError, setDashboardSummaryError] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [monitorsLoading, setMonitorsLoading] = useState(false);
   const [monitorsError, setMonitorsError] = useState<string | null>(null);
@@ -552,6 +579,81 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
       cancelAnimationFrame(raf);
+    };
+  }, [auth.isAuthenticated]);
+
+  const refreshDashboardSummary = useCallback(async () => {
+    if (!auth.isAuthenticated) {
+      setDashboardSummary(null);
+      setDashboardSummaryError(null);
+      return;
+    }
+    setDashboardSummaryLoading(true);
+    setDashboardSummaryError(null);
+    try {
+      const summary = await apiFetch<DashboardSummary>("/api/v1/dashboard/summary");
+      setDashboardSummary(summary);
+    } catch (err) {
+      setDashboardSummaryError(
+        err instanceof ApiError ? err.message : "Failed to load dashboard summary",
+      );
+    } finally {
+      setDashboardSummaryLoading(false);
+    }
+  }, [auth.isAuthenticated]);
+
+  useEffect(() => {
+    let active = true;
+    if (!auth.isAuthenticated) {
+      const raf = requestAnimationFrame(() => {
+        if (active) {
+          setDashboardSummary(null);
+          setDashboardSummaryError(null);
+          setDashboardSummaryLoading(false);
+        }
+      });
+      return () => {
+        active = false;
+        cancelAnimationFrame(raf);
+      };
+    }
+
+    const raf = requestAnimationFrame(() => {
+      if (active) {
+        setDashboardSummaryLoading(true);
+        setDashboardSummaryError(null);
+      }
+    });
+
+    apiFetch<DashboardSummary>("/api/v1/dashboard/summary")
+      .then((summary) => {
+        if (active) setDashboardSummary(summary);
+      })
+      .catch((err) => {
+        if (active) {
+          setDashboardSummaryError(
+            err instanceof ApiError ? err.message : "Failed to load dashboard summary",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setDashboardSummaryLoading(false);
+      });
+
+    const intervalId = window.setInterval(() => {
+      void apiFetch<DashboardSummary>("/api/v1/dashboard/summary")
+        .then((summary) => {
+          if (active) setDashboardSummary(summary);
+        })
+        .catch(() => {
+          // keep last state on background poll errors
+        });
+    }, 30_000);
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+      window.clearInterval(intervalId);
     };
   }, [auth.isAuthenticated]);
 
@@ -763,6 +865,86 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const fetchMonitorsPage = useCallback(
+    async (params?: {
+      page?: number;
+      limit?: number;
+      status?: string;
+      method?: string;
+      search?: string;
+    }): Promise<{ items: Monitor[]; pagination?: PaginationMeta }> => {
+      const qs = new URLSearchParams();
+      qs.set("page", String(params?.page ?? 1));
+      qs.set("limit", String(params?.limit ?? 10));
+      if (params?.status && params.status !== "all") {
+        qs.set("status", params.status.toUpperCase());
+      }
+      if (params?.method && params.method !== "all") {
+        qs.set("method", params.method);
+      }
+      if (params?.search && params.search.trim().length > 0) {
+        qs.set("search", params.search.trim());
+      }
+      const res = await apiFetchWithMeta<BackendMonitor[]>(
+        `/api/v1/monitors?${qs.toString()}`,
+      );
+      return {
+        items: res.data.map((bm) => toFrontendMonitor(bm)),
+        pagination: res.pagination,
+      };
+    },
+    [],
+  );
+
+  const fetchIncidentsPage = useCallback(
+    async (params?: {
+      page?: number;
+      limit?: number;
+      state?: "open" | "acknowledged" | "resolved" | "active";
+    }): Promise<{ items: Incident[]; pagination?: PaginationMeta }> => {
+      const qs = new URLSearchParams();
+      qs.set("page", String(params?.page ?? 1));
+      qs.set("limit", String(params?.limit ?? 10));
+      if (params?.state) {
+        qs.set("state", params.state);
+      }
+      const res = await apiFetchWithMeta<BackendIncident[]>(
+        `/api/v1/incidents?${qs.toString()}`,
+      );
+      return {
+        items: res.data.map(toFrontendIncident),
+        pagination: res.pagination,
+      };
+    },
+    [],
+  );
+
+  const fetchMonitorStats = useCallback(
+    async (id: string, range: "24h" | "7d" | "30d" = "24h"): Promise<MonitorStats> => {
+      const raw = await apiFetch<BackendMonitorStats>(
+        `/api/v1/monitors/${id}/stats?range=${range}`,
+      );
+      return {
+        monitorId: raw.monitorId,
+        range: raw.range,
+        uptime: raw.uptime,
+        uptimeBars: raw.uptimeBars,
+        latency: {
+          avgMs: raw.latency.avgMs,
+          p95Ms: raw.latency.p95Ms,
+          completedChecks: raw.latency.completedChecks,
+          series: raw.latency.series.map((pt) => ({
+            label: formatSeriesLabel(pt.timestamp, raw.range),
+            timestamp: pt.timestamp,
+            avgMs: pt.avgMs,
+            p95Ms: pt.p95Ms,
+          })),
+        },
+      };
+    },
+    [],
+  );
+
   const fetchMonitorChecks = useCallback(
     async (
       id: string,
@@ -782,12 +964,8 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
 
   const fetchMonitorDetail = useCallback(
     async (id: string): Promise<Monitor> => {
-      const [bm, checksRes] = await Promise.all([
-        apiFetch<BackendMonitor>(`/api/v1/monitors/${id}`),
-        apiFetchWithMeta<BackendCheckResult[]>(`/api/v1/monitors/${id}/checks?page=1&limit=24`),
-      ]);
-      const checks = checksRes.data.map(toCheckRecord);
-      const mapped = toFrontendMonitor(bm, checks);
+      const bm = await apiFetch<BackendMonitor>(`/api/v1/monitors/${id}`);
+      const mapped = toFrontendMonitor(bm);
       setMonitors((prev) => {
         const exists = prev.some((m) => m.id === mapped.id);
         return exists ? prev.map((m) => (m.id === mapped.id ? mapped : m)) : [mapped, ...prev];
@@ -808,6 +986,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
         });
         const mapped = toFrontendMonitor(updated, existing.recentChecks);
         setMonitors((prev) => prev.map((m) => (m.id === id ? mapped : m)));
+        void refreshDashboardSummary();
         toast(
           action === "pause" ? `${mapped.name} paused` : `${mapped.name} resumed`,
           "success",
@@ -816,7 +995,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
         toast(err instanceof ApiError ? err.message : "Failed to update monitor state", "warn");
       }
     },
-    [monitors, toast]
+    [monitors, refreshDashboardSummary, toast]
   );
 
   const createMonitor = useCallback(
@@ -828,10 +1007,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       });
       const mapped = toFrontendMonitor(created);
       setMonitors((prev) => [mapped, ...prev]);
+      void refreshDashboardSummary();
       toast(`Monitor "${mapped.name}" saved`, "success");
       return mapped;
     },
-    [toast]
+    [refreshDashboardSummary, toast]
   );
 
   const updateMonitor = useCallback(
@@ -844,10 +1024,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       const existing = monitors.find((m) => m.id === id);
       const mapped = toFrontendMonitor(updated, existing?.recentChecks ?? []);
       setMonitors((prev) => prev.map((m) => (m.id === id ? mapped : m)));
+      void refreshDashboardSummary();
       toast(`Monitor "${mapped.name}" updated`, "success");
       return mapped;
     },
-    [monitors, toast]
+    [monitors, refreshDashboardSummary, toast]
   );
 
   const deleteMonitor = useCallback(
@@ -856,9 +1037,10 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
         method: "DELETE",
       });
       setMonitors((prev) => prev.filter((m) => m.id !== id));
+      void refreshDashboardSummary();
       toast("Monitor deleted", "success");
     },
-    [toast]
+    [refreshDashboardSummary, toast]
   );
 
   const runTestCheck = useCallback(async (input: MonitorFormInput): Promise<CheckRecord> => {
@@ -877,7 +1059,11 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
     });
     return {
       id: `test-${Date.now()}`,
-      timestampUtc: new Date(res.checkedAt).toISOString().slice(11, 19),
+      timestampUtc: new Date(res.checkedAt).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }),
       status: res.outcome === "UP" ? "up" : res.outcome === "DEGRADED" ? "degraded" : "down",
       httpCode: res.statusCode,
       latencyMs: res.latencyMs,
@@ -1106,6 +1292,9 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       user,
       sessionReady: !auth.isLoading,
       sessionsLoading,
+      dashboardSummary,
+      dashboardSummaryLoading,
+      dashboardSummaryError,
       monitorsLoading,
       monitorsError,
       incidentsLoading,
@@ -1120,10 +1309,14 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       sessions,
       toasts,
       toast,
+      refreshDashboardSummary,
       refreshMonitors,
       refreshIncidents,
       refreshChannels,
+      fetchMonitorsPage,
+      fetchIncidentsPage,
       fetchMonitorDetail,
+      fetchMonitorStats,
       fetchMonitorChecks,
       toggleMonitorPause,
       createMonitor,
@@ -1153,11 +1346,17 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       channelsError,
       channelsLoading,
       createMonitor,
+      dashboardSummary,
+      dashboardSummaryError,
+      dashboardSummaryLoading,
       deleteAccount,
       deleteMonitor,
       exportWorkspaceJson,
+      fetchIncidentsPage,
       fetchMonitorChecks,
       fetchMonitorDetail,
+      fetchMonitorStats,
+      fetchMonitorsPage,
       incidents,
       incidentsError,
       incidentsLoading,
@@ -1165,6 +1364,7 @@ export function DriftWatchProvider({ children }: { children: ReactNode }) {
       monitorsError,
       monitorsLoading,
       refreshChannels,
+      refreshDashboardSummary,
       refreshIncidents,
       refreshMonitors,
       refreshSessions,

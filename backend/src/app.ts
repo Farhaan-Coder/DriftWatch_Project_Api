@@ -32,6 +32,9 @@ import { createIncidentsService } from "./modules/incidents/incidents.service";
 import { createAlertChannelsController } from "./modules/alert-channels/alert-channels.controller";
 import { createAlertChannelsRouter } from "./modules/alert-channels/alert-channels.routes";
 import { createAlertChannelsService } from "./modules/alert-channels/alert-channels.service";
+import { createDashboardController } from "./modules/dashboard/dashboard.controller";
+import { createDashboardRouter } from "./modules/dashboard/dashboard.routes";
+import { createDashboardService } from "./modules/dashboard/dashboard.service";
 import { getChecksQueue } from "./queues/queues";
 import { createBullMqCheckScheduler, type CheckScheduler } from "./queues/scheduler";
 import { createSmtpEmailSender, type EmailSender } from "./services/email";
@@ -118,6 +121,9 @@ export function createApp(deps: AppDependencies = {}): Express {
   const alertChannelsService = createAlertChannelsService(lazyPrisma, env, emailSender);
   const alertChannelsController = createAlertChannelsController(alertChannelsService, env);
 
+  const dashboardService = createDashboardService(lazyPrisma);
+  const dashboardController = createDashboardController(dashboardService);
+
   const app = express();
   app.set("trust proxy", 1);
 
@@ -198,6 +204,7 @@ export function createApp(deps: AppDependencies = {}): Express {
     "/alert-channels",
     createAlertChannelsRouter(alertChannelsController, requireAuthMiddleware),
   );
+  v1.use("/dashboard", createDashboardRouter(dashboardController, requireAuthMiddleware));
 
   app.use("/api/v1", v1);
 
