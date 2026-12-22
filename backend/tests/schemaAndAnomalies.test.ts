@@ -10,6 +10,7 @@ import {
   processMonitorCheckJob,
   type PendingAlertDispatch,
 } from "../src/queues/processors/checks.processor";
+import type { CheckScheduler } from "../src/queues/scheduler";
 import { buildFailureSample } from "../src/services/checker";
 import {
   inferJsonSchema,
@@ -704,9 +705,24 @@ describe("Phase 6 Schema Detection, Hardening, Redaction & Latency Anomaly", () 
   it("wires GET/POST /monitors/:id/schemas, enforces ownership 404, rate limits capture, opens SCHEMA incident on drift, and resolves + emits single alert on accept", async () => {
     const { prisma, schemaVersions, checks, incidents } = createPhase6Prisma();
     const dispatches: PendingAlertDispatch[] = [];
+    const scheduled = new Map<string, number>();
+    const checkScheduler: CheckScheduler = {
+      async upsertMonitor(monitorId, intervalSeconds) {
+        scheduled.set(monitorId, intervalSeconds);
+      },
+      async removeMonitor(monitorId) {
+        scheduled.delete(monitorId);
+      },
+      async reconcileActiveMonitors() {
+        return { upserted: scheduled.size, removed: 0 };
+      },
+    };
     const app = createApp({
       env: baseEnv,
       prisma,
+      checkScheduler,
+      checkDb: async () => true,
+      checkRedis: async () => true,
       testRateLimitMax: 3,
       enqueueAlert: async (d) => {
         dispatches.push(d);
