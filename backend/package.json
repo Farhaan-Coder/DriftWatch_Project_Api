@@ -34,7 +34,7 @@
     "helmet": "9.0.0",
     "ioredis": "6.2.0",
     "jsonwebtoken": "9.0.3",
-    "nodemailer": "^10.6.10",
+    "nodemailer": "^11.4.0",
     "pg": "8.23.1",
     "swagger-ui-express": "5.0.1",
     "undici": "^8.14.1",
